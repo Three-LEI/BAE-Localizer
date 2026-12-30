@@ -24,7 +24,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use bae_aex_host::ipc::{ParamControls, ParamUi};
@@ -103,6 +103,9 @@ static STATE_BASE: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
 static STARTED: AtomicBool = AtomicBool::new(false);
 static BROWSER_NAMES_READY: AtomicBool = AtomicBool::new(false);
 static TIMELINE_REFRESH_READY: AtomicBool = AtomicBool::new(false);
+static UI_LANG_ATOMIC: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
+static LAST_BROWSER_CACHE_GENERATION: AtomicU32 = AtomicU32::new(u32::MAX - 1);
+static LAST_BROWSER_NAMES_ENABLED: AtomicBool = AtomicBool::new(false);
 
 // `PanelContext::stage` is field 5 of the 0.2.12 live panel context (size 72).
 // The offset is read only by the open_all fallback, selected solely when the
@@ -249,6 +252,8 @@ unsafe extern "C" {
 //  112 u32 resolved TimelinePanel::ui RVA
 //  116 u32 resolved TimelinePanel::toggle RVA (called, not hooked)
 //  120 u32 timeline row-cache refresh requests
+//  124 u32 plug-in effect-row iterator calls (browser row-cache builds)
+//  128 u32 browser row-cache language refreshes
 // ---------------------------------------------------------------------------
 
 fn state_u32(offset: usize) -> u32 {
@@ -1569,6 +1574,72 @@ unsafe fn hook_timeline_ui(panel: *mut c_void, ui: *mut c_void, cx: *mut c_void)
     unsafe { original(panel, ui, cx) };
 }
 
+/// The browser's `tr` wrapper begins by loading the one-byte BAE language
+/// atomic through a RIP-relative `mov`. Recover that atomic from the validated
+/// wrapper entry. This is only used to invalidate BAE 0.2.13's cached effect
+/// rows once after the Hook/dictionary changes; the value is restored before
+/// returning from the browser UI entry.
+unsafe fn ui_lang_atomic_from_wrapper(addr: *const u8) -> Option<*mut u8> {
+    const PREFIX: [u8; 14] = [
+        0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0xd6, 0x48, 0x89, 0xcf, 0x8a, 0x05,
+    ];
+    let bytes = unsafe { std::slice::from_raw_parts(addr, 18) };
+    if bytes[..14] != PREFIX {
+        return None;
+    }
+    let displacement = i32::from_le_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]) as isize;
+    Some(unsafe { addr.offset(18 + displacement).cast_mut() })
+}
+
+/// BAE 0.2.13 caches browser rows under the host i18n language. If the browser
+/// was drawn before the extension injected the Hook, its effect-row names were
+/// frozen before our name dictionary could participate. A one-frame language
+/// switch makes `listed()` rebuild that cache while the Hook translates the
+/// rows, then the original host language is restored for subsequent frames.
+unsafe fn begin_browser_cache_refresh() -> Option<u8> {
+    if !BROWSER_NAMES_READY.load(Ordering::Acquire) {
+        return None;
+    }
+    let generation = DICTIONARY_GENERATION.load(Ordering::Acquire);
+    if LAST_BROWSER_CACHE_GENERATION.load(Ordering::Acquire) == generation {
+        return None;
+    }
+    let names = names_enabled();
+    let was_names = LAST_BROWSER_NAMES_ENABLED.swap(names, Ordering::AcqRel);
+    if !names && !was_names {
+        // The name layer was never on. Parameters do not affect BAE's
+        // browser-row cache, so there is nothing to invalidate.
+        LAST_BROWSER_CACHE_GENERATION.store(generation, Ordering::Release);
+        return None;
+    }
+    let pointer = UI_LANG_ATOMIC.load(Ordering::Acquire);
+    if pointer.is_null() {
+        return None;
+    }
+    let language = unsafe { &*pointer.cast::<AtomicU8>() };
+    let previous = language.load(Ordering::Relaxed);
+    if previous > 1 {
+        return None;
+    }
+    LAST_BROWSER_CACHE_GENERATION.store(generation, Ordering::Release);
+    language.store(if previous == 1 { 0 } else { 1 }, Ordering::Relaxed);
+    bump_counter(128);
+    Some(previous)
+}
+
+unsafe fn finish_browser_cache_refresh(previous: Option<u8>) {
+    let Some(previous) = previous else {
+        return;
+    };
+    let pointer = UI_LANG_ATOMIC.load(Ordering::Acquire);
+    if !pointer.is_null() {
+        let language = unsafe { &*pointer.cast::<AtomicU8>() };
+        let flipped = if previous == 1 { 0 } else { 1 };
+        // Leave a host language change made while the browser UI ran intact.
+        let _ = language.compare_exchange(flipped, previous, Ordering::Relaxed, Ordering::Relaxed);
+    }
+}
+
 /// Enters the Effects & Presets panel scope. All category-name lookups are
 /// limited to this scope; no other panel's `tr` calls can match them.
 unsafe fn hook_browser_ui(panel: *mut c_void, ui: *mut c_void, cx: *mut c_void) {
@@ -1578,7 +1649,9 @@ unsafe fn hook_browser_ui(panel: *mut c_void, ui: *mut c_void, cx: *mut c_void) 
     }
     let original: BrowserUiFn = unsafe { std::mem::transmute(pointer) };
     let previous = IN_EFFECTS_BROWSER.with(|flag| flag.replace(true));
+    let language_to_restore = unsafe { begin_browser_cache_refresh() };
     unsafe { original(panel, ui, cx) };
+    unsafe { finish_browser_cache_refresh(language_to_restore) };
     IN_EFFECTS_BROWSER.with(|flag| flag.set(previous));
 }
 
@@ -1589,6 +1662,7 @@ unsafe fn hook_browser_rows(sret: *mut c_void, this: *mut c_void) {
     if pointer.is_null() {
         return;
     }
+    bump_counter(124);
     let original: BrowserRowsFn = unsafe { std::mem::transmute(pointer) };
     let previous = IN_PLUGIN_EFFECT_ROW.with(|flag| flag.replace(true));
     unsafe { original(sret, this) };
@@ -1619,10 +1693,21 @@ unsafe fn hook_ui_tr(en: &str) -> &str {
     bump_counter(104);
     let dictionary = current_dictionary();
     let in_plugin_row = IN_PLUGIN_EFFECT_ROW.with(|flag| flag.get());
+    let effect_text = dictionary.browser_effect_names.get(en);
+    let category_text = dictionary.categories.get(en);
     let (role, translated) = if in_plugin_row {
-        (0u8, dictionary.browser_effect_names.get(en))
+        if effect_text.is_some() {
+            (0u8, effect_text)
+        } else {
+            (1u8, category_text)
+        }
+    } else if category_text.is_some() {
+        (1u8, category_text)
     } else {
-        (1u8, dictionary.categories.get(en))
+        // BAE 0.2.13 may build cached rows outside the iterator marker or
+        // before this Hook is injected. Fall back to the raw display-name
+        // index so those rows still translate when the Hook is present.
+        (0u8, effect_text)
     };
     let Some(text) = translated.and_then(|entry| entry.for_language(language)) else {
         return host;
@@ -1678,6 +1763,12 @@ pub extern "system" fn bae_label_hook_start() {
         .browser_rows
         .map(|rva| (base + rva) as *mut c_void);
     let ui_tr_addr = resolution.ui_tr.map(|rva| (base + rva) as *mut c_void);
+    if resolution.browser_cache_refresh
+        && let Some(addr) = ui_tr_addr
+    {
+        let language = unsafe { ui_lang_atomic_from_wrapper(addr.cast::<u8>()) };
+        UI_LANG_ATOMIC.store(language.unwrap_or(std::ptr::null_mut()), Ordering::Release);
+    }
     let timeline_ui_addr = resolution
         .timeline_ui
         .map(|rva| (base + rva) as *mut c_void);
@@ -2881,5 +2972,25 @@ mod tests {
                 .as_deref(),
             Some("用户效果")
         );
+    }
+
+    #[test]
+    fn browser_language_atomic_is_recovered_from_the_tr_wrapper() {
+        let mut wrapper = [0u8; 64];
+        let start = 8usize;
+        wrapper[start..start + 14].copy_from_slice(&[
+            0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0xd6, 0x48, 0x89, 0xcf, 0x8a,
+            0x05,
+        ]);
+        let displacement = 16i32;
+        wrapper[start + 14..start + 18].copy_from_slice(&displacement.to_le_bytes());
+        let recovered = unsafe { ui_lang_atomic_from_wrapper(wrapper.as_ptr().add(start)) };
+        assert_eq!(
+            recovered,
+            Some(unsafe { wrapper.as_ptr().add(start + 18 + displacement as usize).cast_mut() })
+        );
+
+        wrapper[start] ^= 1;
+        assert!(unsafe { ui_lang_atomic_from_wrapper(wrapper.as_ptr().add(start)) }.is_none());
     }
 }

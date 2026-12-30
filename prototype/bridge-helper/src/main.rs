@@ -568,6 +568,8 @@ fn apply(
         let browser_name_calls = unsafe { mapping.read(104) };
         let browser_name_hits = unsafe { mapping.read(108) };
         let timeline_refresh_calls = unsafe { mapping.read(120) };
+        let browser_row_builds = unsafe { mapping.read(124) };
+        let browser_cache_refreshes = unsafe { mapping.read(128) };
         let compatibility = if capabilities == ALL_CAPABILITIES {
             "full"
         } else {
@@ -604,6 +606,8 @@ fn apply(
                 "button_caption_hits": button_hits,
                 "browser_name_calls": browser_name_calls,
                 "browser_name_hits": browser_name_hits,
+                "browser_row_builds": browser_row_builds,
+                "browser_cache_refreshes": browser_cache_refreshes,
                 "timeline_refresh_calls": timeline_refresh_calls
             }
         }))

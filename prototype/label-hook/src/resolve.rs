@@ -190,6 +190,7 @@ pub struct Resolution {
     pub registered: Option<usize>,
     pub instance_controls: Option<usize>,
     pub browser_ui: Option<usize>,
+    pub browser_cache_refresh: bool,
     pub browser_rows: Option<usize>,
     pub ui_tr: Option<usize>,
     pub timeline_ui: Option<usize>,
@@ -388,6 +389,7 @@ pub unsafe fn resolve(base: *const u8) -> Resolution {
         registered: None,
         instance_controls: None,
         browser_ui: None,
+        browser_cache_refresh: false,
         browser_rows: None,
         ui_tr: None,
         timeline_ui: None,
@@ -438,6 +440,12 @@ pub unsafe fn resolve(base: *const u8) -> Resolution {
     result.instance_controls =
         resolve_one(INSTANCE_CONTROLS_PATTERNS, &sections, base, table, true);
     result.browser_ui = resolve_one(BROWSER_UI_PATTERNS, &sections, base, table, true);
+    // Only the 0.2.13-shaped browser caches translated rows under the host
+    // language. Older builds rebuild rows each frame, so flipping the host
+    // language there would be an unnecessary visual change.
+    let cached_browser_ui = resolve_one(&BROWSER_UI_PATTERNS[3..], &sections, base, table, true);
+    result.browser_cache_refresh =
+        cached_browser_ui.is_some() && cached_browser_ui == result.browser_ui;
     result.browser_rows = resolve_one(BROWSER_ROWS_PATTERNS, &sections, base, table, true);
     result.ui_tr = resolve_one(UI_TR_PATTERNS, &sections, base, table, true);
     result.timeline_ui = resolve_one(TIMELINE_UI_PATTERNS, &sections, base, table, true);

@@ -2,12 +2,12 @@
 <ExtensionManifest
   Version="7.0"
   ExtensionBundleId="local.bae.localizer"
- ExtensionBundleVersion="0.0.18"
+ ExtensionBundleVersion="0.0.19"
   ExtensionBundleName="BAE插件汉化">
   <ExtensionList>
-    <Extension Id="local.bae.localizer.panel" Version="0.0.18"/>
-    <Extension Id="local.bae.localizer.editor" Version="0.0.18"/>
-    <Extension Id="local.bae.localizer.shortcuts" Version="0.0.18"/>
+    <Extension Id="local.bae.localizer.panel" Version="0.0.19"/>
+    <Extension Id="local.bae.localizer.editor" Version="0.0.19"/>
+    <Extension Id="local.bae.localizer.shortcuts" Version="0.0.19"/>
   </ExtensionList>
   <ExecutionEnvironment>
     <HostList>

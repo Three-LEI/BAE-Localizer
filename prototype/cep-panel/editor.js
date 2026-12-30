@@ -13,7 +13,7 @@
       "dictCheckClearBtn", "dictBatchTranslateBtn", "dictDeleteSelectedBtn", "dictBatchStatus", "dictTableWrap",
       "dictToAmbigBatchBtn", "dictToPublicBatchBtn",
       "downloadOnlineDictBtn",
-      "restoreDeletedDictBtn",
+      "undoDeletedDictBtn",
       "dictTable", "dictHead", "dictBody", "dictEmpty", "editCard",
       "editMetaSummary", "editBadge", "editEmpty", "editForm", "editMeta", "editZh",
       "editEn", "editResetBtn", "editNote", "textSummary",
@@ -36,7 +36,7 @@
       "pluginCount", "pluginCancelBtn", "pluginConfirmBtn",
       "addDictEntryBtn", "entryModal", "entryModalTitle", "entryModalHint", "entryModalError",
       "entryTypeField", "entryTypeSelect", "entryKeyField", "entryKeyLabel", "entryKeyInput",
-      "entrySourceField", "entrySourceLabel", "entrySourceInput", "entryZhInput", "entryEnInput",
+      "entrySourceField", "entrySourceLabel", "entrySourceInput", "entryZhInput",
       "entryPickKeyBtn", "entryPickSourceBtn", "entryCloseBtn", "entryCancelBtn", "entrySubmitBtn",
       "pickerModal", "pickerTitle", "pickerHint", "pickerSearch", "pickerSelectedLabel",
       "pickerList", "pickerCount", "pickerCloseBtn", "pickerCancelBtn", "pickerConfirmBtn",
@@ -79,7 +79,7 @@
   const Net = window.BaeGithubNet || null;
 
   const PRODUCT = "BAE插件汉化";
-  const VERSION = "0.0.18";
+  const VERSION = "0.0.19";
   const DICT_ROW_HEIGHT = 54;
   const DICT_OVERSCAN = 4;
   const CAPTURE_ROW_HEIGHT = 64;
@@ -310,6 +310,7 @@
     toastError: false,
     entryModal: { page: null, focus: null },
     picker: { target: null, options: [], shown: [], selected: null, focus: null },
+    deleteUndoStack: [],
     updateRequestSignature: "",
     updateRequestAttemptAt: 0,
     helpFocus: null,
@@ -914,6 +915,12 @@
     if (!state.user || !state.user.deleted) return 0;
     return state.user.deleted.effects.length + state.user.deleted.categories.length +
       state.user.deleted.parameters.length + state.user.deleted.ambiguous_parameters.length;
+  }
+
+  function deleteUndoCount(page) {
+    return state.deleteUndoStack
+      .filter((batch) => batch.page === page)
+      .reduce((total, batch) => total + batch.actions.length, 0);
   }
 
   function publicEntryFor(source) {
@@ -2423,24 +2430,29 @@
         : "手动新增一条词条到当前字典草稿";
     }
     if (ui.downloadOnlineDictBtn) {
+      const source = onlineSupported ? ONLINE_DICTIONARIES[page] : null;
       ui.downloadOnlineDictBtn.hidden = !onlineSupported;
       ui.downloadOnlineDictBtn.disabled = !onlineSupported || isText || state.saving ||
         state.batch.active || Boolean(state.github.downloadingDictionary);
-      const source = ONLINE_DICTIONARIES[page];
-      ui.downloadOnlineDictBtn.textContent = state.github.downloadingDictionary === page
-        ? `正在下载在线${source.label}字典…`
-        : `下载在线${source.label}字典`;
-      ui.downloadOnlineDictBtn.title = isText
-        ? "请先切回表格编辑模式再下载在线字典"
-        : `从 GitHub 下载在线${source.label}字典（${source.file}）并更新用户词典`;
+      if (source) {
+        ui.downloadOnlineDictBtn.textContent = state.github.downloadingDictionary === page
+          ? `正在下载在线${source.label}字典…`
+          : `下载在线${source.label}字典`;
+        ui.downloadOnlineDictBtn.title = isText
+          ? "请先切回表格编辑模式再下载在线字典"
+          : `从 GitHub 下载在线${source.label}字典（${source.file}）并更新用户词典`;
+      } else {
+        ui.downloadOnlineDictBtn.textContent = "下载在线字典";
+        ui.downloadOnlineDictBtn.title = "";
+      }
     }
-    if (ui.restoreDeletedDictBtn) {
-      const deleted = tombstoneCount();
-      ui.restoreDeletedDictBtn.hidden = deleted === 0;
-      ui.restoreDeletedDictBtn.disabled = isText || state.saving || state.batch.active ||
-        Boolean(state.github.downloadingDictionary);
-      ui.restoreDeletedDictBtn.textContent = `恢复已删除内置（${formatNumber(deleted)}）`;
-      ui.restoreDeletedDictBtn.title = "解除本地删除遮罩，恢复所有已隐藏的内置词条（尚未保存）";
+    if (ui.undoDeletedDictBtn) {
+      const undoCount = deleteUndoCount(page);
+      ui.undoDeletedDictBtn.hidden = undoCount === 0;
+      ui.undoDeletedDictBtn.disabled = isText || state.saving || state.batch.active ||
+        Boolean(state.github.downloadingDictionary) || undoCount === 0;
+      ui.undoDeletedDictBtn.textContent = `撤销删除（${formatNumber(undoCount)}）`;
+      ui.undoDeletedDictBtn.title = "撤销尚未保存的删除；点击“保存更改”后不能再撤销";
     }
     ui.viewTableBtn.classList.toggle("active", !isText);
     ui.viewTextBtn.classList.toggle("active", isText);
@@ -4020,21 +4032,34 @@
           (builtinWithOverride ? `（其中 ${formatNumber(builtinWithOverride)} 条同时移除你的覆盖）` : "") + "；"
         : "",
       builtinEntries.length
-        ? "内置词典文件本身不会被修改；保存后这些词条会从编辑器列表和 BAE 汉化中隐藏，可用“恢复已删除内置”恢复。"
+        ? "内置词典文件本身不会被修改；保存后这些词条会从编辑器列表和 BAE 汉化中隐藏。保存前可点击“撤销删除”；点击“保存更改”后无法再撤销。"
         : "",
       "此操作先进入草稿，点击“保存更改”后才写入 user.json。是否继续？",
     ].filter(Boolean).join("\n");
     if (!window.confirm(message)) return;
     let removed = 0;
     let masked = 0;
+    const actions = [];
     for (const entry of entries) {
       const kind = internalKindFor(page, entry.identity);
+      const beforeUser = findUserEntry(kind, entry.identity);
+      const removedUserEntry = beforeUser ? JSON.parse(JSON.stringify(beforeUser)) : null;
       const hadOverride = removeUserEntry(kind, entry.identity);
       const added = entry.builtin && addTombstone(kind, entry.identity);
       if (added) masked += 1;
       state.checked[page].delete(entry.key);
       if (hadOverride || added) removed += 1;
+      if (hadOverride || added) {
+        actions.push({
+          kind,
+          identity: { ...entry.identity },
+          key: entry.key,
+          removedUserEntry,
+          addedTombstone: Boolean(added),
+        });
+      }
     }
+    if (actions.length) state.deleteUndoStack.push({ page, actions });
     rebuildModel();
     updateDirtyUi();
     updateNavCounts();
@@ -4042,27 +4067,43 @@
     showToast(
       `已从草稿删除 ${formatNumber(removed)} 条词条` +
       (masked ? `（其中 ${formatNumber(masked)} 条内置词条已加入本地删除遮罩）` : "") +
-      "。保存更改后生效。"
+      "。保存前可撤销删除；保存后生效并无法撤销。"
     );
   }
 
-  function restoreAllDeletedBuiltins() {
-    const count = tombstoneCount();
-    if (!count) return;
+  function undoLastDeletion() {
+    const page = state.page;
+    if (!DICT_PAGES.includes(page)) return;
     if (state.batch.active || state.saving) {
-      showToast("正在保存或批量翻译，请完成后再恢复内置词条。", true);
+      showToast("正在保存或批量翻译，请完成后再撤销删除。", true);
       return;
     }
-    if (!window.confirm(
-      `将解除全部 ${formatNumber(count)} 条内置词条的本地删除遮罩，恢复内置词典的译文。\n\n` +
-      "这些词条会在保存后重新显示并参与 BAE 汉化；纯用户词条不会恢复。是否继续？"
-    )) return;
-    state.user.deleted = normalizeDeleted(null);
+    let index = -1;
+    for (let cursor = state.deleteUndoStack.length - 1; cursor >= 0; cursor -= 1) {
+      if (state.deleteUndoStack[cursor].page === page) {
+        index = cursor;
+        break;
+      }
+    }
+    if (index < 0) return;
+    const [batch] = state.deleteUndoStack.splice(index, 1);
+    const firstKey = batch.actions.length ? batch.actions[0].key : "";
+    for (const action of batch.actions) {
+      if (action.addedTombstone) removeTombstone(action.kind, action.identity);
+      if (action.removedUserEntry) {
+        const existing = findUserEntry(action.kind, action.identity);
+        if (!existing) {
+          userArrayFor(action.kind).push(JSON.parse(JSON.stringify(action.removedUserEntry)));
+        }
+      }
+    }
     rebuildModel();
+    const selectedKey = findModelEntry(page, firstKey) ? firstKey : state.selection[page];
+    state.selection[page] = selectedKey;
     updateDirtyUi();
     updateNavCounts();
     renderDictPage();
-    showToast(`已恢复 ${formatNumber(count)} 条内置词条（尚未保存）。`);
+    showToast(`已撤销删除 ${formatNumber(batch.actions.length)} 条词条（尚未保存）。`);
   }
 
   function addCheckedAmbiguousToPublic() {
@@ -5721,6 +5762,7 @@
       return { saved: false, error: error.message };
     }
     state.user = normalized;
+    state.deleteUndoStack = [];
     state.userInvalid = false;
     state.migrationPending = false;
     state.savedJson = serialized;
@@ -6217,7 +6259,6 @@
     ui.entryKeyInput.value = "";
     ui.entrySourceInput.value = "";
     ui.entryZhInput.value = "";
-    ui.entryEnInput.value = "";
     setEntryModalError("");
     configureEntryModal();
     ui.entryModal.hidden = false;
@@ -6264,7 +6305,6 @@
     const key = ui.entryKeyInput.value.trim();
     const sourceInput = ui.entrySourceInput.value.trim();
     const zh = ui.entryZhInput.value.trim();
-    const en = ui.entryEnInput.value.trim();
     if (!key) {
       setEntryModalError(page === "ambiguous" ? "请填写插件/效果 match_name。" : "请填写词条原文或身份键。");
       ui.entryKeyInput.focus();
@@ -6275,8 +6315,8 @@
       ui.entrySourceInput.focus();
       return;
     }
-    if (!zh && !en) {
-      setEntryModalError("请填写中文或英文译文，至少一项。");
+    if (!zh) {
+      setEntryModalError("请填写中文译文。");
       ui.entryZhInput.focus();
       return;
     }
@@ -6312,7 +6352,6 @@
     if (wasTombstoned) removeTombstone(kind, identity);
     let changed = false;
     if (zh) changed = setUserFieldRaw(kind, identity, "zh", zh) || changed;
-    if (en) changed = setUserFieldRaw(kind, identity, "en", en) || changed;
     if (!changed && !wasTombstoned) {
       setEntryModalError("译文与内置值相同，没有产生新的用户词条。");
       return;
@@ -6427,8 +6466,8 @@
         }
       });
     }
-    if (ui.restoreDeletedDictBtn) {
-      ui.restoreDeletedDictBtn.addEventListener("click", restoreAllDeletedBuiltins);
+    if (ui.undoDeletedDictBtn) {
+      ui.undoDeletedDictBtn.addEventListener("click", undoLastDeletion);
     }
     if (ui.addDictEntryBtn) {
       ui.addDictEntryBtn.addEventListener("click", openEntryModal);
@@ -6444,7 +6483,7 @@
         configureEntryModal();
       });
       for (const input of [
-        ui.entryKeyInput, ui.entrySourceInput, ui.entryZhInput, ui.entryEnInput,
+        ui.entryKeyInput, ui.entrySourceInput, ui.entryZhInput,
       ]) {
         input.addEventListener("input", () => setEntryModalError(""));
       }

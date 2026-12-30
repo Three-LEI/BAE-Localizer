@@ -83,7 +83,7 @@
             </div>
             <button id="addDictEntryBtn" class="btn btn-accent" type="button" title="手动新增一条词条">＋ 新增词条</button>
             <button id="downloadOnlineDictBtn" class="btn btn-accent online-dict-btn" type="button" title="从 GitHub 下载在线名称字典并更新名称词条">下载在线名称字典</button>
-            <button id="restoreDeletedDictBtn" class="btn" type="button" hidden>恢复已删除内置</button>
+            <button id="undoDeletedDictBtn" class="btn" type="button" hidden>撤销删除</button>
           </div>
 
           <div id="tableMode" class="dict-workspace">
@@ -284,7 +284,7 @@ C:分组 key=中文</pre></div>
             <section class="card about-card">
               <div class="card-head"><div class="head-primary"><strong>BAE插件汉化</strong><span class="head-meta">BetterEffects 界面词典扩展</span></div></div>
               <p class="about-lead">本地运行的界面词典工具，不修改 BAE 安装、工程或插件。</p>
-              <p class="body-copy">当前版本：<strong id="aboutVersion">0.0.18</strong>　Hook ABI：<strong>7</strong></p>
+              <p class="body-copy">当前版本：<strong id="aboutVersion">0.0.19</strong>　Hook ABI：<strong>7</strong></p>
             </section>
             <section class="card about-card">
               <div class="card-head"><div class="head-primary"><strong>数据</strong></div></div>
@@ -405,12 +405,8 @@ C:分组 key=中文</pre></div>
         </div>
         <div class="entry-translation-row">
           <label class="field" for="entryZhInput">
-            <span class="field-label">中文译文 <span class="field-hint">中文或英文至少填写一项</span></span>
+            <span class="field-label">中文译文</span>
             <input id="entryZhInput" class="input" type="text" spellcheck="false" autocomplete="off">
-          </label>
-          <label class="field" for="entryEnInput">
-            <span class="field-label">英文译文 <span class="field-hint">可选</span></span>
-            <input id="entryEnInput" class="input" type="text" spellcheck="false" autocomplete="off">
           </label>
         </div>
       </div>
