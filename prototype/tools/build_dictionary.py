@@ -368,9 +368,12 @@ def merge_online_public_parameters(
     """Make the full online Replace_Map the public parameter vocabulary.
 
     The cache-derived layer contributes occurrence counts and English
-    fallbacks. Entries not present in the online map are retained so labels
-    observed in BAE's Chinese host are not lost. Identity values from the
-    online map ("RGB": "RGB") are not useful translations and are skipped.
+    fallbacks. Cache-only legacy labels (Chinese-host self translations,
+    numeric suffix variants and untranslated observations) are deliberately
+    not copied into the public table. Their identity-rich translations stay
+    in ``parameter_identities`` and the context control layer for runtime
+    fallback. Identity values from the online map ("RGB": "RGB") are not
+    useful translations and are skipped.
     """
     existing = {
         entry["source"]: entry
@@ -393,9 +396,6 @@ def merge_online_public_parameters(
             "en": prior.get("en") or source,
         })
         covered.add(source)
-    for source, entry in existing.items():
-        if source not in covered:
-            merged.append(entry)
     merged.sort(key=lambda entry: entry["source"])
     return merged
 

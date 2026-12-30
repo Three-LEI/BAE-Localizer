@@ -22,7 +22,7 @@
       "captureBadge", "captureSelectionBar", "captureCheckedCount", "captureCheckVisibleBtn",
       "captureCheckClearBtn", "captureBatchTranslateBtn", "captureDeleteSelectedBtn", "captureBatchStatus",
       "captureBody", "captureHead", "captureTable", "captureEmpty", "captureTableWrap", "captureTabNames", "captureTabParams",
-      "captureTabNamesCount", "captureTabParamsCount", "captureShowResolved", "captureInventoryHint",
+      "captureTabNamesCount", "captureTabParamsCount", "captureInventoryHint",
       "captureRestoreDeletedBtn", "apiPage", "apiCurrentPill", "providerGrid",
       "captureHelpBtn", "captureHelpModal", "captureHelpCloseBtn", "captureHelpDoneBtn",
       "captureAddNamesBtn", "captureAddPublicBtn", "captureAddAmbiguousBtn",
@@ -34,6 +34,12 @@
       "aboutDataPath", "pluginModal", "pluginModalTitle",
       "pluginModalHint", "pluginCloseBtn", "pluginSearch", "pluginSelectedLabel", "pluginList",
       "pluginCount", "pluginCancelBtn", "pluginConfirmBtn",
+      "addDictEntryBtn", "entryModal", "entryModalTitle", "entryModalHint", "entryModalError",
+      "entryTypeField", "entryTypeSelect", "entryKeyField", "entryKeyLabel", "entryKeyInput",
+      "entrySourceField", "entrySourceLabel", "entrySourceInput", "entryZhInput", "entryEnInput",
+      "entryPickKeyBtn", "entryPickSourceBtn", "entryCloseBtn", "entryCancelBtn", "entrySubmitBtn",
+      "pickerModal", "pickerTitle", "pickerHint", "pickerSearch", "pickerSelectedLabel",
+      "pickerList", "pickerCount", "pickerCloseBtn", "pickerCancelBtn", "pickerConfirmBtn",
       "aboutProjectBtn", "aboutBaeBtn",
       "updateCurrentVersion", "updateCheckBtn", "updateInstallBtn",
       "toastIcon", "toastMessage", "toastCountdown", "toastProgressBar", "toastConfirmBtn",
@@ -73,7 +79,7 @@
   const Net = window.BaeGithubNet || null;
 
   const PRODUCT = "BAE插件汉化";
-  const VERSION = "0.0.16";
+  const VERSION = "0.0.17";
   const DICT_ROW_HEIGHT = 54;
   const DICT_OVERSCAN = 4;
   const CAPTURE_ROW_HEIGHT = 64;
@@ -269,7 +275,6 @@
       tab: "names",
       query: "",
       shown: [],
-      showResolved: false,
       fileRevision: 0,
       fileFingerprint: "",
       excluded: new Set(),
@@ -303,6 +308,8 @@
     toastCloseTimer: null,
     toastDeadline: 0,
     toastError: false,
+    entryModal: { page: null, focus: null },
+    picker: { target: null, options: [], shown: [], selected: null, focus: null },
     updateRequestSignature: "",
     updateRequestAttemptAt: 0,
     helpFocus: null,
@@ -2083,7 +2090,7 @@
       if (page === "ambiguous" && blankDictionary) {
         ui.dictEmpty.textContent = "歧义字典中还没有词条。请在“参数字典”选择一个公共词条，点击右侧“添加到歧义字典”，再从本机插件列表选择作用域。";
       } else if (blankDictionary) {
-        ui.dictEmpty.textContent = "当前词典没有可显示的内置或自定义词条。";
+        ui.dictEmpty.textContent = "当前词典没有可显示的内置或自定义词条。可点击上方“新增…”手动添加。";
       } else {
         ui.dictEmpty.textContent = "没有符合当前搜索与筛选条件的词条。可以清空搜索或切换筛选条件。";
       }
@@ -2405,6 +2412,16 @@
     ui.dictSearch.disabled = isText;
     ui.dictFilter.disabled = isText;
     const onlineSupported = page === "names" || page === "parameters";
+    if (ui.addDictEntryBtn) {
+      ui.addDictEntryBtn.textContent = page === "names"
+        ? "＋ 新增名称"
+        : page === "parameters" ? "＋ 新增参数" : "＋ 新增歧义";
+      ui.addDictEntryBtn.disabled = isText || state.saving || state.batch.active ||
+        state.dictBatchAdding || Boolean(state.github.downloadingDictionary);
+      ui.addDictEntryBtn.title = isText
+        ? "请先切回表格编辑模式再手动新增词条"
+        : "手动新增一条词条到当前字典草稿";
+    }
     if (ui.downloadOnlineDictBtn) {
       ui.downloadOnlineDictBtn.hidden = !onlineSupported;
       ui.downloadOnlineDictBtn.disabled = !onlineSupported || isText || state.saving ||
@@ -4314,8 +4331,7 @@
     const tokens = needle.split(/\s+/).filter(Boolean);
     const all = captureItemsForTab(state.capture.tab);
     return all.filter((item) => {
-      const resolved = isCaptureResolved(item);
-      if (state.capture.showResolved ? !resolved : resolved) return false;
+      if (isCaptureResolved(item)) return false;
       const plugin = pluginInfo(item.plugin);
       const haystack = [
         item.type === "group" ? "分组" : CAPTURE_KIND_LABELS[item.kind],
@@ -4428,7 +4444,6 @@
     ui.captureSearch.disabled = busy;
     ui.captureTabNames.disabled = busy;
     ui.captureTabParams.disabled = busy;
-    ui.captureShowResolved.disabled = busy;
     ui.captureRefreshBtn.disabled = busy;
     ui.captureClearBtn.disabled = busy;
     ui.captureToggleBtn.disabled = busy;
@@ -4465,7 +4480,6 @@
       ui.captureTabParams.classList.toggle("active", !namesActive);
       ui.captureTabParams.setAttribute("aria-selected", String(!namesActive));
     }
-    if (ui.captureShowResolved) ui.captureShowResolved.checked = state.capture.showResolved;
   }
 
   function captureKindLabel(item) {
@@ -4536,13 +4550,13 @@
     return row;
   }
 
-  function createCaptureRow(item, index, resolved) {
+  function createCaptureRow(item, index) {
     const plugin = pluginInfo(item.plugin);
     const isGroup = item.kind === "name" && item.type === "group";
     const pluginTitle = isGroup ? "插件分组" : (item.effectName || plugin.name || item.plugin);
     const row = document.createElement("tr");
     row.dataset.index = String(index);
-    row.className = "capture-row" + (resolved ? " row-resolved" : "");
+    row.className = "capture-row";
     row.tabIndex = 0;
     row.setAttribute("aria-selected", state.capture.checked.has(item.key) ? "true" : "false");
     const checked = state.capture.checked.has(item.key);
@@ -4585,9 +4599,9 @@
     input.className = "cell-input";
     input.dataset.role = "draft";
     input.spellcheck = false;
-    input.placeholder = resolved ? "词典已有译文" : "填写译文";
-    input.value = resolved ? "" : captureDraft(item);
-    input.disabled = resolved || state.capture.adding || state.saving;
+    input.placeholder = "填写译文";
+    input.value = captureDraft(item);
+    input.disabled = state.capture.adding || state.saving;
     input.setAttribute("aria-label", `${item.source} 的译文`);
     draftCell.appendChild(input);
     row.append(checkCell, kindCell, pluginCell, sourceCell, draftCell);
@@ -4602,7 +4616,7 @@
     if (start > 0) fragment.appendChild(makeCaptureSpacer(start * CAPTURE_ROW_HEIGHT, columns));
     for (let index = start; index < end; index += 1) {
       const item = shown[index];
-      fragment.appendChild(createCaptureRow(item, index, isCaptureResolved(item)));
+      fragment.appendChild(createCaptureRow(item, index));
     }
     if (end < shown.length) {
       fragment.appendChild(makeCaptureSpacer((shown.length - end) * CAPTURE_ROW_HEIGHT, columns));
@@ -4623,12 +4637,11 @@
     const tab = state.capture.tab;
     const tabItems = captureItemsForTab(tab);
     const unresolvedCount = tabItems.filter((item) => !isCaptureResolved(item)).length;
-    const resolvedCount = tabItems.length - unresolvedCount;
     const inventoryTabCount = state.inventory.allItems
       .filter((item) => captureTabForItem(item) === tab && !state.capture.excluded.has(item.key)).length;
     const visible = captureVisibleItems();
     state.capture.shown = visible;
-    const viewKey = `${tab}|${state.capture.query}|${state.capture.showResolved}`;
+    const viewKey = `${tab}|${state.capture.query}`;
     const resetScroll = viewKey !== state.capture.lastViewKey;
     const signature = [
       viewKey, state.inventory.revision, state.capture.fileRevision,
@@ -4636,7 +4649,6 @@
       state.capture.active, state.capture.lastReadError, state.batch.active,
     ].join("|");
     const parts = [`${formatNumber(tabItems.length)} 条候选`, `未翻译 ${formatNumber(unresolvedCount)}`];
-    if (resolvedCount) parts.push(`已有译文 ${formatNumber(resolvedCount)}`);
     if (state.inventory.loaded) parts.push(`全量缓存 ${formatNumber(inventoryTabCount)}`);
     if (state.capture.query.trim()) parts.push(`筛选命中 ${formatNumber(visible.length)}`);
     ui.captureSummary.textContent = parts.join(" · ");
@@ -4651,10 +4663,8 @@
         ui.captureEmpty.textContent = tab === "names"
           ? "当前全量缓存中没有可显示的名称候选。"
           : "当前全量缓存中没有可显示的参数候选。";
-      } else if (!state.capture.showResolved && resolvedCount === tabItems.length) {
-        ui.captureEmpty.textContent = "当前标签页的候选都已有译文。勾选“仅显示已有译文”可以查看它们，或到字典页修改译文。";
-      } else if (state.capture.showResolved && resolvedCount === 0) {
-        ui.captureEmpty.textContent = "当前标签页没有已有译文的候选。取消勾选“仅显示已有译文”可查看待翻译候选。";
+      } else if (tabItems.length === unresolvedCount) {
+        ui.captureEmpty.textContent = "当前标签页的候选都已有译文，没有待翻译项。可在字典页修改已有译文。";
       } else {
         ui.captureEmpty.textContent = "当前标签页没有符合条件的候选。";
       }
@@ -4910,7 +4920,7 @@
     }
     const selected = selectedAll.filter((item) => !isCaptureResolved(item));
     if (!selected.length) {
-      showToast("所选条目都已加入词典；勾选“仅显示已有译文”可以查看，修改译文请到对应字典页。", true);
+      showToast("所选条目都已有词典译文，修改译文请到对应字典页。", true);
       return;
     }
     const pending = selected.filter((item) => !nonempty(captureDraft(item)));
@@ -5739,6 +5749,7 @@
     if (ui.saveAllBtn) ui.saveAllBtn.disabled = false;
     updateDirtyUi();
     updateNavCounts();
+    renderCurrentPage();
     if (opts.message) {
       showToast(applied ? opts.message : `词典已保存，但刷新 BAE 失败：${applyError}`, !applied);
     } else if (!applied) {
@@ -5919,6 +5930,401 @@
     state.modalFocus = null;
   }
 
+  function configureEntryModal() {
+    const page = state.entryModal.page;
+    if (!ui.entryModal || !DICT_PAGES.includes(page)) return;
+    const type = page === "names" ? ui.entryTypeSelect.value : "";
+    ui.entryTypeField.hidden = page !== "names";
+    let showSource = false;
+    let sourceLabel = "显示原文";
+    let sourcePlaceholder = "";
+    if (page === "names" && type === "category") {
+      ui.entryModalTitle.textContent = "手动新增分组名称";
+      ui.entryModalHint.textContent = "分组按原始分组 key 唯一确定。";
+      ui.entryKeyLabel.textContent = "分组 key";
+      ui.entryKeyInput.placeholder = "例如 BCC Blur";
+    } else if (page === "names") {
+      ui.entryModalTitle.textContent = "手动新增效果名称";
+      ui.entryModalHint.textContent = "效果按 match_name 唯一确定。";
+      ui.entryKeyLabel.textContent = "match_name（效果身份）";
+      ui.entryKeyInput.placeholder = "例如 S_Glow";
+      showSource = true;
+      sourceLabel = "显示原文（可选）";
+      sourcePlaceholder = "留空时使用内置原文或 match_name";
+    } else if (page === "parameters") {
+      ui.entryModalTitle.textContent = "手动新增公共参数";
+      ui.entryModalHint.textContent = "公共参数按原始英文 source 唯一确定，所有插件共用。";
+      ui.entryKeyLabel.textContent = "参数原文（source）";
+      ui.entryKeyInput.placeholder = "例如 Brightness";
+    } else {
+      ui.entryModalTitle.textContent = "手动新增歧义参数";
+      ui.entryModalHint.textContent = "仅在指定插件/效果中覆盖公共参数译文。";
+      ui.entryKeyLabel.textContent = "插件/效果 match_name";
+      ui.entryKeyInput.placeholder = "例如 S_Glow";
+      showSource = true;
+      sourceLabel = "参数原文（source）";
+      sourcePlaceholder = "例如 Brightness";
+    }
+    ui.entrySourceField.hidden = !showSource;
+    ui.entrySourceLabel.textContent = sourceLabel;
+    ui.entrySourceInput.placeholder = sourcePlaceholder;
+    if (ui.entryPickKeyBtn) {
+      ui.entryPickKeyBtn.textContent = page === "parameters"
+        ? "选择待翻译项"
+        : (page === "names" && type === "category")
+          ? "选择分组"
+          : page === "ambiguous" ? "选择本机效果" : "选择已知效果";
+    }
+    if (ui.entryPickSourceBtn) ui.entryPickSourceBtn.hidden = page !== "ambiguous";
+  }
+
+  function entryPickerOptions(target) {
+    const page = state.entryModal.page;
+    const options = [];
+    const seen = new Set();
+    const add = (value, label, hint, search, sourceName) => {
+      const key = asText(value).trim();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      const text = asText(label) || key;
+      const meta = asText(hint);
+      options.push({
+        value: key,
+        label: text,
+        hint: meta,
+        search: [key, text, meta, asText(search)].filter(Boolean).join("\n"),
+        sourceName: asText(sourceName),
+      });
+    };
+    if (target === "key" && page === "names" && ui.entryTypeSelect.value === "category") {
+      for (const item of unresolvedCaptureItems("names")) {
+        if (item.type === "group") add(item.source, item.source, "待翻译分组", item.category, "");
+      }
+      for (const entry of state.model.names) {
+        if (entry.type !== "category") continue;
+        add(entry.source, entry.source, `已有分组${entry.zh ? ` · ${entry.zh}` : ""}`, entry.zh, "");
+      }
+    } else if (target === "key" && (page === "names" || page === "ambiguous")) {
+      for (const item of unresolvedCaptureItems("names")) {
+        if (item.type === "group") continue;
+        const info = pluginInfo(item.plugin);
+        add(
+          item.plugin,
+          info.name || item.effectName || item.plugin,
+          `待翻译效果 · ${item.effectName || item.source}`,
+          [item.source, item.effectName, info.category, info.file].join("\n"),
+          item.effectName || item.source
+        );
+      }
+      ensurePluginsLoaded();
+      for (const plugin of state.pluginList) {
+        add(
+          plugin.key,
+          plugin.name || plugin.key,
+          [plugin.category, plugin.file || (plugin.detected ? "本机插件" : "内置词典")]
+            .filter(Boolean).join(" · "),
+          [plugin.name, plugin.category, plugin.file].join("\n"),
+          plugin.name || plugin.key
+        );
+      }
+    } else if (target === "key" && page === "parameters") {
+      for (const item of unresolvedCaptureItems("parameters")) {
+        const info = pluginInfo(item.plugin);
+        add(
+          item.source,
+          item.source,
+          `${CAPTURE_KIND_LABELS[item.kind] || item.kind} · ${info.name || item.plugin || "来源未知"}`,
+          [item.plugin, info.name, CAPTURE_KIND_LABELS[item.kind]].join("\n"),
+          ""
+        );
+      }
+    } else if (target === "source" && page === "ambiguous") {
+      for (const entry of state.model.parameters) {
+        add(entry.source, entry.source, entry.zh || "公共参数", entry.zh || "", "");
+      }
+      for (const item of unresolvedCaptureItems("parameters")) {
+        const info = pluginInfo(item.plugin);
+        add(
+          item.source,
+          item.source,
+          `待翻译${CAPTURE_KIND_LABELS[item.kind] || ""} · ${info.name || item.plugin || "来源未知"}`,
+          [item.plugin, info.name, CAPTURE_KIND_LABELS[item.kind]].join("\n"),
+          ""
+        );
+      }
+    }
+    return options;
+  }
+
+  function updatePickerSelectionUi() {
+    const selected = state.picker.selected;
+    for (const row of ui.pickerList.children) {
+      if (!row.dataset || row.dataset.index === undefined) continue;
+      const option = state.picker.shown[Number(row.dataset.index)];
+      const active = Boolean(option && option.value === selected);
+      row.classList.toggle("selected", active);
+      row.setAttribute("aria-selected", String(active));
+    }
+    const option = state.picker.options.find((item) => item.value === selected) || null;
+    ui.pickerSelectedLabel.textContent = option
+      ? `已选择：${option.label}${option.hint ? ` · ${option.hint}` : ""}`
+      : "尚未选择";
+    ui.pickerConfirmBtn.disabled = !option;
+  }
+
+  function renderPickerList() {
+    const needle = ui.pickerSearch.value.trim().toLowerCase();
+    const tokens = needle.split(/\s+/).filter(Boolean);
+    let list = state.picker.options;
+    if (tokens.length) {
+      list = list.filter((option) => Core.searchTextMatches(option.search, tokens));
+      const scored = list.map((option, index) => {
+        const value = option.value.toLowerCase();
+        const label = option.label.toLowerCase();
+        const score = value === needle || label === needle ? 0
+          : value.startsWith(needle) || label.startsWith(needle) ? 1 : 2;
+        return { option, index, score };
+      });
+      scored.sort((left, right) => left.score - right.score || left.index - right.index);
+      list = scored.map((item) => item.option);
+    }
+    const shown = list.slice(0, 300);
+    state.picker.shown = shown;
+    const fragment = document.createDocumentFragment();
+    for (const [index, option] of shown.entries()) {
+      const item = document.createElement("div");
+      item.className = "plugin-item";
+      item.tabIndex = 0;
+      item.setAttribute("role", "option");
+      item.dataset.index = String(index);
+      item.dataset.value = option.value;
+      const selected = option.value === state.picker.selected;
+      item.setAttribute("aria-selected", String(selected));
+      if (selected) item.classList.add("selected");
+      item.appendChild(makeElement("span", "plugin-name", option.label));
+      if (option.hint) item.appendChild(makeElement("span", "plugin-meta", option.hint));
+      fragment.appendChild(item);
+    }
+    ui.pickerList.replaceChildren(fragment);
+    if (!shown.length) {
+      const empty = makeElement("div", "plugin-empty");
+      empty.textContent = tokens.length
+        ? "没有匹配的条目。请尝试更短的关键词，或关闭列表直接手动填写。"
+        : "没有可从列表选择的条目，可直接在上述输入框填写。";
+      ui.pickerList.appendChild(empty);
+    }
+    ui.pickerCount.textContent =
+      `共 ${formatNumber(list.length)} 项` +
+      (list.length > shown.length ? " · 仅显示前 300 项" : "") +
+      " · 可直接选择或搜索";
+    updatePickerSelectionUi();
+  }
+
+  function selectPickerIndex(index) {
+    const option = state.picker.shown[index];
+    if (!option) return;
+    state.picker.selected = option.value;
+    updatePickerSelectionUi();
+  }
+
+  function openEntryPicker(target) {
+    if (!ui.pickerModal || !ui.entryModal || ui.entryModal.hidden) return;
+    const page = state.entryModal.page;
+    if (!DICT_PAGES.includes(page)) return;
+    if (target === "source" && page !== "ambiguous") return;
+    const options = entryPickerOptions(target);
+    state.picker.target = target;
+    state.picker.options = options;
+    state.picker.shown = [];
+    state.picker.selected = null;
+    state.picker.focus = document.activeElement;
+    ui.pickerTitle.textContent = target === "source"
+      ? "选择参数原文（source）"
+      : page === "parameters" ? "选择待翻译参数"
+        : page === "names" && ui.entryTypeSelect.value === "category"
+          ? "选择分组 key"
+          : page === "ambiguous" ? "选择插件/效果 match_name" : "选择效果 match_name";
+    ui.pickerHint.textContent = target === "source"
+      ? "可从现有公共参数或尚未翻译的捕获候选中选择，仍可在原输入框手动修改。"
+      : page === "parameters"
+        ? "列出来自自动捕获缓存、当前尚无译文的参数/选项/按钮原文。"
+        : page === "names" && ui.entryTypeSelect.value === "category"
+          ? "列出待翻译分组和已有分组 key。"
+          : "从本机已扫描效果和已知内置效果中选择，避免手写 match_name 出错。";
+    ui.pickerSearch.value = "";
+    ui.pickerModal.hidden = false;
+    renderPickerList();
+    setTimeout(() => {
+      try { ui.pickerSearch.focus(); } catch (_) {}
+    }, 0);
+  }
+
+  function closeEntryPicker(restoreFocus) {
+    if (!ui.pickerModal) return;
+    ui.pickerModal.hidden = true;
+    if (restoreFocus !== false && state.picker.focus && state.picker.focus.isConnected) {
+      try { state.picker.focus.focus(); } catch (_) {}
+    }
+    state.picker.target = null;
+    state.picker.options = [];
+    state.picker.shown = [];
+    state.picker.selected = null;
+    state.picker.focus = null;
+  }
+
+  function confirmEntryPicker() {
+    const option = state.picker.options.find((item) => item.value === state.picker.selected);
+    if (!option || !state.entryModal.page) return;
+    const page = state.entryModal.page;
+    const target = state.picker.target;
+    if (target === "source") {
+      ui.entrySourceInput.value = option.value;
+    } else if (target === "key") {
+      ui.entryKeyInput.value = option.value;
+      if (page === "names" && ui.entryTypeSelect.value === "effect" &&
+          !ui.entrySourceInput.value.trim() && option.sourceName) {
+        ui.entrySourceInput.value = option.sourceName;
+      }
+    }
+    setEntryModalError("");
+    closeEntryPicker(true);
+  }
+
+  function setEntryModalError(message) {
+    if (!ui.entryModalError) return;
+    ui.entryModalError.textContent = message || "";
+    ui.entryModalError.hidden = !message;
+  }
+
+  function openEntryModal() {
+    const page = state.page;
+    if (!DICT_PAGES.includes(page)) return;
+    if (state.batch.active) {
+      showToast("批量翻译正在进行，请等待完成或先取消。", true);
+      return;
+    }
+    if (state.dictBatchAdding || state.saving) {
+      showToast("正在写入词典，请稍候。", true);
+      return;
+    }
+    if (state.view[page] === "text") {
+      showToast("请先切回表格编辑模式，再手动新增词条。", true);
+      return;
+    }
+    state.entryModal.page = page;
+    state.entryModal.focus = document.activeElement;
+    ui.entryTypeSelect.value = "effect";
+    ui.entryKeyInput.value = "";
+    ui.entrySourceInput.value = "";
+    ui.entryZhInput.value = "";
+    ui.entryEnInput.value = "";
+    setEntryModalError("");
+    configureEntryModal();
+    ui.entryModal.hidden = false;
+    setTimeout(() => {
+      try { ui.entryKeyInput.focus(); } catch (_) {}
+    }, 0);
+  }
+
+  function closeEntryModal(restoreFocus) {
+    if (!ui.entryModal) return;
+    if (ui.pickerModal && !ui.pickerModal.hidden) closeEntryPicker(false);
+    ui.entryModal.hidden = true;
+    state.entryModal.page = null;
+    setEntryModalError("");
+    if (restoreFocus !== false && state.entryModal.focus && state.entryModal.focus.isConnected) {
+      try { state.entryModal.focus.focus(); } catch (_) {}
+    }
+    state.entryModal.focus = null;
+  }
+
+  function revealDictionaryEntry(page, key) {
+    if (!DICT_PAGES.includes(page)) return;
+    state.page = page;
+    state.query = "";
+    ui.dictSearch.value = "";
+    state.filter[page] = "all";
+    state.selection[page] = key;
+    state.view[page] = "table";
+    state.text[page] = null;
+    ui.textError.textContent = "";
+    renderDictPage();
+    const index = selectedRowIndex();
+    if (index >= 0) {
+      ui.dictTableWrap.scrollTop = Math.max(0, index * DICT_ROW_HEIGHT - 2 * DICT_ROW_HEIGHT);
+      renderVirtualRows();
+      syncRowSelection();
+    }
+    renderEditForm();
+  }
+
+  function submitEntryModal() {
+    const page = state.entryModal.page;
+    if (!DICT_PAGES.includes(page)) return;
+    const key = ui.entryKeyInput.value.trim();
+    const sourceInput = ui.entrySourceInput.value.trim();
+    const zh = ui.entryZhInput.value.trim();
+    const en = ui.entryEnInput.value.trim();
+    if (!key) {
+      setEntryModalError(page === "ambiguous" ? "请填写插件/效果 match_name。" : "请填写词条原文或身份键。");
+      ui.entryKeyInput.focus();
+      return;
+    }
+    if (page === "ambiguous" && !sourceInput) {
+      setEntryModalError("请填写歧义条目的参数原文（source）。");
+      ui.entrySourceInput.focus();
+      return;
+    }
+    if (!zh && !en) {
+      setEntryModalError("请填写中文或英文译文，至少一项。");
+      ui.entryZhInput.focus();
+      return;
+    }
+    let kind;
+    let identity;
+    if (page === "names") {
+      if (ui.entryTypeSelect.value === "category") {
+        kind = "categories";
+        identity = { source: key };
+      } else {
+        kind = "effects";
+        const builtin = state.builtin.effects.get(key);
+        identity = {
+          match_name: key,
+          source: sourceInput || (builtin && builtin.source) || key,
+        };
+      }
+    } else if (page === "parameters") {
+      kind = "parameters";
+      identity = { source: key };
+    } else {
+      kind = "ambiguous";
+      identity = { plugin: key, source: sourceInput };
+    }
+    const modelKey = keyFromIdentity(page, identity);
+    if (findModelEntry(page, modelKey)) {
+      closeEntryModal(false);
+      revealDictionaryEntry(page, modelKey);
+      showToast("该词条已存在，已为你选中，可直接在右侧编辑。");
+      return;
+    }
+    const wasTombstoned = isTombstoned(kind, identity);
+    if (wasTombstoned) removeTombstone(kind, identity);
+    let changed = false;
+    if (zh) changed = setUserFieldRaw(kind, identity, "zh", zh) || changed;
+    if (en) changed = setUserFieldRaw(kind, identity, "en", en) || changed;
+    if (!changed && !wasTombstoned) {
+      setEntryModalError("译文与内置值相同，没有产生新的用户词条。");
+      return;
+    }
+    rebuildModel();
+    updateDirtyUi();
+    updateNavCounts();
+    closeEntryModal(false);
+    revealDictionaryEntry(page, modelKey);
+    showToast("词条已加入草稿，点击“保存更改”后写入并刷新 BAE。");
+  }
+
   function gotoAmbiguousEntry(key) {
     state.page = "ambiguous";
     state.query = "";
@@ -6023,6 +6429,59 @@
     }
     if (ui.restoreDeletedDictBtn) {
       ui.restoreDeletedDictBtn.addEventListener("click", restoreAllDeletedBuiltins);
+    }
+    if (ui.addDictEntryBtn) {
+      ui.addDictEntryBtn.addEventListener("click", openEntryModal);
+    }
+    if (ui.entryModal) {
+      ui.entryCloseBtn.addEventListener("click", () => closeEntryModal(true));
+      ui.entryCancelBtn.addEventListener("click", () => closeEntryModal(true));
+      ui.entrySubmitBtn.addEventListener("click", submitEntryModal);
+      ui.entryPickKeyBtn.addEventListener("click", () => openEntryPicker("key"));
+      ui.entryPickSourceBtn.addEventListener("click", () => openEntryPicker("source"));
+      ui.entryTypeSelect.addEventListener("change", () => {
+        setEntryModalError("");
+        configureEntryModal();
+      });
+      for (const input of [
+        ui.entryKeyInput, ui.entrySourceInput, ui.entryZhInput, ui.entryEnInput,
+      ]) {
+        input.addEventListener("input", () => setEntryModalError(""));
+      }
+      ui.entryModal.addEventListener("click", (event) => {
+        if (event.target === ui.entryModal) closeEntryModal(true);
+      });
+      ui.entryModal.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" || !event.target || event.target.tagName !== "INPUT") return;
+        event.preventDefault();
+        submitEntryModal();
+      });
+    }
+    if (ui.pickerModal) {
+      ui.pickerCloseBtn.addEventListener("click", () => closeEntryPicker(true));
+      ui.pickerCancelBtn.addEventListener("click", () => closeEntryPicker(true));
+      ui.pickerConfirmBtn.addEventListener("click", confirmEntryPicker);
+      ui.pickerSearch.addEventListener("input", renderPickerList);
+      ui.pickerSearch.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !state.picker.selected && state.picker.shown.length) {
+          event.preventDefault();
+          selectPickerIndex(0);
+        }
+      });
+      ui.pickerList.addEventListener("click", (event) => {
+        const item = event.target.closest(".plugin-item[data-index]");
+        if (item) selectPickerIndex(Number(item.dataset.index));
+      });
+      ui.pickerList.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        const item = event.target.closest(".plugin-item[data-index]");
+        if (!item) return;
+        event.preventDefault();
+        selectPickerIndex(Number(item.dataset.index));
+      });
+      ui.pickerModal.addEventListener("click", (event) => {
+        if (event.target === ui.pickerModal) closeEntryPicker(true);
+      });
     }
     if (ui.updateCheckBtn) {
       ui.updateCheckBtn.addEventListener("click", () => {
@@ -6158,14 +6617,6 @@
     });
     ui.captureTabNames.addEventListener("click", () => setCaptureTab("names"));
     ui.captureTabParams.addEventListener("click", () => setCaptureTab("parameters"));
-    ui.captureShowResolved.addEventListener("change", () => {
-      if (state.batch.active || state.capture.adding || state.saving) {
-        ui.captureShowResolved.checked = state.capture.showResolved;
-        return;
-      }
-      state.capture.showResolved = ui.captureShowResolved.checked;
-      renderCaptureList(true);
-    });
     ui.captureSearch.addEventListener("input", () => {
       state.capture.query = ui.captureSearch.value;
       renderCaptureList(true);
@@ -6281,6 +6732,20 @@
     });
 
     window.addEventListener("keydown", (event) => {
+      if (!ui.pickerModal.hidden) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          closeEntryPicker(true);
+        }
+        return;
+      }
+      if (!ui.entryModal.hidden) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          closeEntryModal(true);
+        }
+        return;
+      }
       if (!ui.captureHelpModal.hidden) {
         if (event.key === "Escape") {
           event.preventDefault();

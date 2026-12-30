@@ -13,7 +13,7 @@
   const PROJECT_URL = "https://github.com/Three-LEI/BAE-Localizer";
   const CURRENT_VERSION = (() => {
     const match = /(\d+\.\d+\.\d+)/.exec(versionLabel ? versionLabel.textContent : "");
-    return match ? match[1] : "0.0.16";
+    return match ? match[1] : "0.0.17";
   })();
 
   if (btnGithub) {

@@ -154,7 +154,7 @@
           return;
         }
         const headers = {
-          "User-Agent": "BAEPluginLocalizer/0.0.16",
+          "User-Agent": "BAEPluginLocalizer/0.0.17",
           Accept: opts.accept || "application/json",
           Connection: "close",
         };

@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "version": "0.0.16",
-  "tag": "v0.0.16",
-  "asset": "BAE-Localizer-0.0.16.zip",
-  "size": 2035267,
-  "sha256": "3cc80396373f3b040f609e8eaab3218497b2082ce5ca51bb0587e5d8bcd83f4f",
-  "published_at": "2026-12-30T18:03:28Z",
-  "notes": "三字典自动捕获去重；内置词条可删除并恢复；居中倒计时提示；主面板按需显示更新按钮；移除代理输入并自动使用公共镜像。"
+  "version": "0.0.17",
+  "tag": "v0.0.17",
+  "asset": "BAE-Localizer-0.0.17.zip",
+  "size": 1951077,
+  "sha256": "3a45fbffbef84103de724284477cdcfaec90c1dadd108a881096dc10a51e9d61",
+  "published_at": "2026-12-30T18:29:23Z",
+  "notes": "自动捕获直接过滤并移除“仅显示已有译文”；名称/参数/歧义支持手动新增与列表选择；清理遗留公共参数；修复保存后按钮状态。"
 }

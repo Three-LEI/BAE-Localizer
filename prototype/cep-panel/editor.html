@@ -81,6 +81,7 @@
               <button id="viewTableBtn" class="segment active" type="button" aria-pressed="true">表格编辑</button>
               <button id="viewTextBtn" class="segment" type="button" aria-pressed="false">文本编辑</button>
             </div>
+            <button id="addDictEntryBtn" class="btn btn-accent" type="button" title="手动新增一条词条">＋ 新增词条</button>
             <button id="downloadOnlineDictBtn" class="btn btn-accent online-dict-btn" type="button" title="从 GitHub 下载在线名称字典并更新名称词条">下载在线名称字典</button>
             <button id="restoreDeletedDictBtn" class="btn" type="button" hidden>恢复已删除内置</button>
           </div>
@@ -170,8 +171,7 @@
               <button id="captureTabNames" class="segment active" type="button" role="tab" aria-selected="true">名称 <span id="captureTabNamesCount" class="capture-tab-count">0</span></button>
               <button id="captureTabParams" class="segment" type="button" role="tab" aria-selected="false">参数 <span id="captureTabParamsCount" class="capture-tab-count">0</span></button>
             </div>
-            <label class="toggle-inline" title="未勾选时只显示未翻译候选；勾选后只显示已有译文的候选"><input id="captureShowResolved" type="checkbox"> 仅显示已有译文</label>
-            <span id="captureInventoryHint" class="capture-inventory-hint">正在准备全量插件候选缓存…</span>
+<span id="captureInventoryHint" class="capture-inventory-hint">正在准备全量插件候选缓存…</span>
           </div>
           <section class="card">
             <div class="card-head">
@@ -284,7 +284,7 @@ C:分组 key=中文</pre></div>
             <section class="card about-card">
               <div class="card-head"><div class="head-primary"><strong>BAE插件汉化</strong><span class="head-meta">BetterEffects 界面词典扩展</span></div></div>
               <p class="about-lead">本地运行的界面词典工具，不修改 BAE 安装、工程或插件。</p>
-              <p class="body-copy">当前版本：<strong id="aboutVersion">0.0.16</strong>　Hook ABI：<strong>7</strong></p>
+              <p class="body-copy">当前版本：<strong id="aboutVersion">0.0.17</strong>　Hook ABI：<strong>7</strong></p>
             </section>
             <section class="card about-card">
               <div class="card-head"><div class="head-primary"><strong>数据</strong></div></div>
@@ -329,7 +329,7 @@ C:分组 key=中文</pre></div>
         <p class="body-copy">编辑器启动后会在后台读取本机 AEX 扫描缓存，提取全部已扫描插件的效果名称、分组名称、参数、下拉项和按钮，保存为全量候选缓存；“名称”和“参数”标签页分别显示两类候选。实时捕获仍在 BAE 拖入或展开插件时补充实际出现的词条。生成候选时会过滤单字母、纯数字/符号、含中文文本，并合并参数的数字后缀变体；已有词典和手工输入内容不会被改写。</p>
         <div id="captureStatus" class="capture-status"></div>
         <ul class="help-list">
-          <li>未勾选“仅显示已有译文”时只列待翻译候选；勾选后只列已有词典译文的候选，已译行只读。</li>
+          <li>列表只显示尚未翻译的候选；名称、公共参数或歧义字典已有译文的词条会自动过滤，不占用列表。</li>
           <li>数字变体只合并参数标签：<code>Float 774 → Float</code>、<code>1 Point 2 → Point</code>；<code>Gamma 2.2</code> 和名称不改写。</li>
           <li>先勾选候选。批量“接口翻译所选”只填写空草稿，成功后保留勾选，便于继续“加入公共 / 加入歧义 / 加入名称”；加入时会把已填写的草稿批量收录并保存。</li>
           <li>“删除所选词条”只从候选视图移除，可用“恢复已删除”找回仍在全量缓存中的候选；不会修改任何词典。</li>
@@ -366,6 +366,86 @@ C:分组 key=中文</pre></div>
         <div class="form-actions">
           <button id="pluginCancelBtn" class="btn" type="button">取消</button>
           <button id="pluginConfirmBtn" class="btn btn-primary" type="button" disabled>添加到歧义字典</button>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <div id="entryModal" class="modal-backdrop" hidden>
+    <div class="modal entry-modal" role="dialog" aria-modal="true" aria-labelledby="entryModalTitle">
+      <header class="modal-head">
+        <div>
+          <h2 id="entryModalTitle">手动新增词条</h2>
+          <p id="entryModalHint">新增先进入草稿，保存后写入用户词典。</p>
+        </div>
+        <button id="entryCloseBtn" class="icon-btn" type="button" aria-label="关闭新增词条">×</button>
+      </header>
+      <div class="modal-body">
+        <p id="entryModalError" class="modal-error" role="alert" hidden></p>
+        <label id="entryTypeField" class="field" for="entryTypeSelect">
+          <span class="field-label">词条类型</span>
+          <select id="entryTypeSelect" class="select">
+            <option value="effect">效果名称（match_name）</option>
+            <option value="category">分组名称（分组 key）</option>
+          </select>
+        </label>
+        <div id="entryKeyField" class="field">
+          <label id="entryKeyLabel" class="field-label" for="entryKeyInput">名称</label>
+          <div class="input-action-row">
+            <input id="entryKeyInput" class="input" type="text" spellcheck="false" autocomplete="off">
+            <button id="entryPickKeyBtn" class="btn" type="button">选择</button>
+          </div>
+        </div>
+        <div id="entrySourceField" class="field">
+          <label id="entrySourceLabel" class="field-label" for="entrySourceInput">显示原文</label>
+          <div class="input-action-row">
+            <input id="entrySourceInput" class="input" type="text" spellcheck="false" autocomplete="off">
+            <button id="entryPickSourceBtn" class="btn" type="button">选择参数</button>
+          </div>
+        </div>
+        <div class="entry-translation-row">
+          <label class="field" for="entryZhInput">
+            <span class="field-label">中文译文 <span class="field-hint">中文或英文至少填写一项</span></span>
+            <input id="entryZhInput" class="input" type="text" spellcheck="false" autocomplete="off">
+          </label>
+          <label class="field" for="entryEnInput">
+            <span class="field-label">英文译文 <span class="field-hint">可选</span></span>
+            <input id="entryEnInput" class="input" type="text" spellcheck="false" autocomplete="off">
+          </label>
+        </div>
+      </div>
+      <footer class="modal-foot">
+        <span class="head-meta">已有同身份词条时会直接选中，不会覆盖。</span>
+        <div class="form-actions">
+          <button id="entryCancelBtn" class="btn" type="button">取消</button>
+          <button id="entrySubmitBtn" class="btn btn-primary" type="button">添加到草稿</button>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <div id="pickerModal" class="modal-backdrop" hidden>
+    <div class="modal picker-modal" role="dialog" aria-modal="true" aria-labelledby="pickerTitle">
+      <header class="modal-head">
+        <div>
+          <h2 id="pickerTitle">从列表选择</h2>
+          <p id="pickerHint">输入关键词搜索并选择一项。</p>
+        </div>
+        <button id="pickerCloseBtn" class="icon-btn" type="button" aria-label="关闭列表选择">×</button>
+      </header>
+      <div class="modal-body">
+        <div class="search-wrap">
+          <span class="search-glyph" aria-hidden="true">⌕</span>
+          <input id="pickerSearch" class="search-input" type="search" autocomplete="off" placeholder="搜索名称、match_name 或译文…" aria-label="搜索可选条目">
+        </div>
+        <div id="pickerSelectedLabel" class="modal-selected"></div>
+        <div id="pickerList" class="plugin-list" role="listbox" aria-label="可选条目列表"></div>
+      </div>
+      <footer class="modal-foot">
+        <span id="pickerCount" class="head-meta"></span>
+        <div class="form-actions">
+          <button id="pickerCancelBtn" class="btn" type="button">取消</button>
+          <button id="pickerConfirmBtn" class="btn btn-primary" type="button" disabled>使用所选</button>
         </div>
       </footer>
     </div>
