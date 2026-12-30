@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BAE插件汉化 · 词典编辑器</title>
+  <script src="bae-skins.js"></script>
+  <script src="theme.js"></script>
+  <script>try { if (window.BaeLocalizerTheme) window.BaeLocalizerTheme.apply(); } catch (_) {}</script>
+  <link rel="stylesheet" href="editor.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="词典编辑器导航">
+      <div class="brand">
+        <div class="brand-copy">
+          <strong>BAE插件汉化</strong>
+          <span>词典编辑器</span>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <div class="nav-group-label">词典</div>
+        <button class="nav-item" type="button" data-page="names">
+          <span class="nav-glyph" aria-hidden="true">名</span><span class="nav-label">名称字典</span><span class="nav-count" id="navNamesCount">0</span>
+        </button>
+        <button class="nav-item" type="button" data-page="parameters">
+          <span class="nav-glyph" aria-hidden="true">参</span><span class="nav-label">参数字典</span><span class="nav-count" id="navParamsCount">0</span>
+        </button>
+        <button class="nav-item" type="button" data-page="ambiguous">
+          <span class="nav-glyph" aria-hidden="true">歧</span><span class="nav-label">歧义字典</span><span class="nav-count" id="navAmbigCount">0</span>
+        </button>
+
+        <div class="nav-group-label">工具</div>
+        <button class="nav-item" type="button" data-page="capture">
+          <span class="nav-glyph" aria-hidden="true">捕</span><span class="nav-label">自动捕获</span><span class="nav-count" id="navCaptureCount">0</span>
+        </button>
+        <button class="nav-item" type="button" data-page="api">
+          <span class="nav-glyph" aria-hidden="true">API</span><span class="nav-label">配置API</span><span class="nav-state" id="navApiState">未启用</span>
+        </button>
+        <button class="nav-item" type="button" data-page="io">
+          <span class="nav-glyph" aria-hidden="true">↥</span><span class="nav-label">导入导出</span>
+        </button>
+
+        <div class="nav-group-label">系统</div>
+        <button class="nav-item" type="button" data-page="about">
+          <span class="nav-glyph" aria-hidden="true">i</span><span class="nav-label">关于</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="side-status"><span class="status-dot"></span><span id="sideStatus">正在读取词典…</span></div>
+        <div class="side-path" id="sidePath"></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="page-heading">
+          <div class="eyebrow" id="pageKicker">BAE · DICTIONARY</div>
+          <h1 id="pageTitle">词典编辑器</h1>
+          <p id="pageSubtitle">公共参数、插件歧义词条与名称资料</p>
+        </div>
+        <div class="top-actions">
+          <button id="saveAllBtn" class="btn btn-primary" type="button">保存更改</button>
+          <button id="closeBtn" class="btn" type="button">关闭</button>
+        </div>
+      </header>
+
+      <div id="banner" class="banner" role="alert" hidden></div>
+
+      <div class="main-scroll">
+        <section id="dictPage" class="page">
+          <div class="dict-toolbar">
+            <div class="search-wrap">
+              <span class="search-glyph" aria-hidden="true">⌕</span>
+              <input id="dictSearch" class="search-input" type="search" autocomplete="off" spellcheck="false" aria-label="搜索词典" placeholder="搜索原文、译文或插件…">
+            </div>
+            <select id="dictFilter" class="select" aria-label="筛选词条"></select>
+            <div class="segmented" role="group" aria-label="编辑模式">
+              <button id="viewTableBtn" class="segment active" type="button" aria-pressed="true">表格编辑</button>
+              <button id="viewTextBtn" class="segment" type="button" aria-pressed="false">文本编辑</button>
+            </div>
+            <button id="downloadOnlineDictBtn" class="btn btn-accent online-dict-btn" type="button" title="从 GitHub 下载在线名称字典并更新名称词条">下载在线名称字典</button>
+            <span id="onlineDictStatus" class="inline-status" role="status"></span>
+          </div>
+
+          <div id="tableMode" class="dict-workspace">
+            <section class="card list-card" aria-label="词条列表">
+              <div class="card-head">
+                <div class="head-primary"><strong id="listTitle">词条列表</strong><span class="head-meta" id="listSummary"></span></div>
+                <span id="listBadge" class="pill"></span>
+              </div>
+              <div id="dictSelectionBar" class="selection-bar">
+                <span id="dictCheckedCount" class="selection-count">已选 0 项</span>
+                <button id="dictCheckVisibleBtn" class="mini-btn" type="button" title="勾选当前搜索与筛选结果中的全部条目">全选当前结果</button>
+                <button id="dictCheckClearBtn" class="mini-btn" type="button">取消全选</button>
+                <button id="dictBatchTranslateBtn" class="mini-btn accent" type="button" disabled>接口翻译所选</button>
+                <button id="dictDeleteSelectedBtn" class="mini-btn danger" type="button" disabled>删除所选词条</button>
+                <span id="dictAddActions" class="selection-right">
+                  <button id="dictToAmbigBatchBtn" class="mini-btn accent" type="button" disabled hidden>添加到歧义字典</button>
+                  <button id="dictToPublicBatchBtn" class="mini-btn accent" type="button" disabled hidden>加入公共字典</button>
+                </span>
+                <span id="dictBatchStatus" class="selection-status" role="status"></span>
+              </div>
+              <div id="dictTableWrap" class="table-wrap">
+                <table id="dictTable" class="data-table virtual-table">
+                  <thead id="dictHead"></thead>
+                  <tbody id="dictBody"></tbody>
+                </table>
+                <div id="dictEmpty" class="empty-block" hidden></div>
+              </div>
+            </section>
+
+            <aside class="card edit-card" id="editCard" aria-label="编辑词条">
+              <div class="card-head">
+                <div class="head-primary"><strong>编辑词条</strong><span class="head-meta" id="editMetaSummary"></span></div>
+                <span id="editBadge" class="pill">未选择</span>
+              </div>
+              <div id="editEmpty" class="edit-empty">
+                <strong>选择左侧词条</strong>
+                <span>可修改中文与英文译文。所有修改先进入草稿，点击右上角“保存更改”后才会写入用户词典并刷新 BAE。</span>
+              </div>
+              <div id="editForm" class="edit-form" hidden>
+                <dl id="editMeta" class="meta-grid"></dl>
+                <label class="field" for="editZh">
+                  <span class="field-label">中文译文 <span class="field-hint">当前主面板使用</span></span>
+                  <textarea id="editZh" rows="3" spellcheck="false"></textarea>
+                </label>
+                <label class="field" for="editEn">
+                  <span class="field-label">英文原文 <span class="field-hint">供英文目标与回退使用</span></span>
+                  <textarea id="editEn" rows="3" spellcheck="false"></textarea>
+                </label>
+                <div class="form-actions">
+                  <button id="editResetBtn" class="btn btn-danger" type="button">重置</button>
+                </div>
+                <p class="field-note" id="editNote">修改先保存在草稿，点击“保存更改”后写入 user.json 并刷新 BAE。</p>
+              </div>
+            </aside>
+          </div>
+
+          <div id="textMode" class="card text-card" hidden>
+            <div class="card-head">
+              <div class="head-primary"><strong>文本编辑</strong><span class="head-meta" id="textSummary"></span></div>
+              <span class="pill">多行模式</span>
+            </div>
+            <p id="textHelp" class="text-help"></p>
+            <textarea id="dictText" class="dict-text" spellcheck="false" aria-label="文本编辑内容"></textarea>
+            <div class="text-actions">
+              <button id="textApplyBtn" class="btn btn-primary" type="button">应用到草稿</button>
+              <span id="textError" class="inline-error" role="alert"></span>
+            </div>
+          </div>
+        </section>
+
+        <section id="capturePage" class="page" hidden>
+          <div class="toolbar-row">
+            <button id="captureToggleBtn" class="btn btn-primary" type="button">开始自动捕获</button>
+            <button id="captureRefreshBtn" class="btn" type="button">刷新</button>
+            <button id="captureClearBtn" class="btn btn-danger" type="button" title="只删除实时捕获记录，不删除全量提取缓存">清空实时记录</button>
+            <button id="captureRestoreDeletedBtn" class="btn" type="button" hidden>恢复已删除</button>
+            <button id="captureHelpBtn" class="btn" type="button" title="查看全量提取、过滤与批量操作帮助">帮助</button>
+            <div class="search-wrap grow">
+              <span class="search-glyph" aria-hidden="true">⌕</span>
+              <input id="captureSearch" class="search-input" type="search" autocomplete="off" placeholder="搜索原文、插件或类型…" aria-label="搜索捕获记录">
+            </div>
+          </div>
+          <div class="capture-tabs-row">
+            <div class="segmented capture-tabs" role="tablist" aria-label="自动捕获类别">
+              <button id="captureTabNames" class="segment active" type="button" role="tab" aria-selected="true">名称 <span id="captureTabNamesCount" class="capture-tab-count">0</span></button>
+              <button id="captureTabParams" class="segment" type="button" role="tab" aria-selected="false">参数 <span id="captureTabParamsCount" class="capture-tab-count">0</span></button>
+            </div>
+            <label class="toggle-inline" title="未勾选时只显示未翻译候选；勾选后只显示已有译文的候选"><input id="captureShowResolved" type="checkbox"> 仅显示已有译文</label>
+            <span id="captureInventoryHint" class="capture-inventory-hint">正在准备全量插件候选缓存…</span>
+          </div>
+          <section class="card">
+            <div class="card-head">
+              <div class="head-primary"><strong>自动捕获缓存</strong><span class="head-meta" id="captureSummary"></span></div>
+              <span class="pill" id="captureBadge">等待</span>
+            </div>
+            <div id="captureSelectionBar" class="selection-bar">
+              <span id="captureCheckedCount" class="selection-count">已选 0 项</span>
+              <button id="captureCheckVisibleBtn" class="mini-btn" type="button" title="勾选当前标签页中符合搜索条件的全部候选">全选当前结果</button>
+              <button id="captureCheckClearBtn" class="mini-btn" type="button">取消全选</button>
+              <button id="captureBatchTranslateBtn" class="mini-btn accent" type="button" disabled>接口翻译所选</button>
+              <button id="captureDeleteSelectedBtn" class="mini-btn danger" type="button" disabled>删除所选词条</button>
+              <span id="captureAddActions" class="selection-right">
+                <button id="captureAddNamesBtn" class="mini-btn accent" type="button" disabled hidden>加入名称</button>
+                <button id="captureAddPublicBtn" class="mini-btn accent" type="button" disabled hidden>加入公共</button>
+                <button id="captureAddAmbiguousBtn" class="mini-btn accent" type="button" disabled hidden>加入歧义</button>
+              </span>
+              <span id="captureBatchStatus" class="selection-status" role="status"></span>
+            </div>
+            <div id="captureTableWrap" class="table-wrap capture-table-wrap">
+              <table id="captureTable" class="data-table capture-table virtual-table">
+                <thead id="captureHead"></thead>
+                <tbody id="captureBody"></tbody>
+              </table>
+              <div id="captureEmpty" class="empty-block">正在读取自动捕获缓存…</div>
+            </div>
+          </section>
+        </section>
+
+        <section id="apiPage" class="page" hidden>
+          <section class="card">
+            <div class="card-head">
+              <div class="head-primary"><strong>翻译服务</strong><span class="head-meta">用于给当前词条和自动捕获词条提供译文建议</span></div>
+              <span class="pill" id="apiCurrentPill">未启用</span>
+            </div>
+            <div id="providerGrid" class="provider-grid"></div>
+          </section>
+          <div class="two-column">
+            <section class="card">
+              <div class="card-head"><div class="head-primary"><strong>接口设置</strong><span class="head-meta">只保存在本机用户目录</span></div></div>
+              <div class="form-grid">
+                <label class="field" for="apiEndpoint"><span class="field-label">接口地址</span><input id="apiEndpoint" class="input" type="text" spellcheck="false"></label>
+                <label class="field" for="apiModel"><span class="field-label">模型</span><input id="apiModel" class="input" type="text" spellcheck="false"></label>
+                <label class="field" for="apiKey"><span class="field-label">API Key</span><input id="apiKey" class="input" type="password" autocomplete="off" spellcheck="false"></label>
+                <label class="field" for="apiSystem"><span class="field-label">翻译提示词</span><textarea id="apiSystem" rows="4" spellcheck="false"></textarea></label>
+              </div>
+              <div class="form-actions">
+                <button id="apiSaveBtn" class="btn btn-primary" type="button">保存配置</button>
+                <button id="apiTestBtn" class="btn" type="button">测试连接</button>
+                <span id="apiStatus" class="inline-status" role="status"></span>
+              </div>
+            </section>
+            <section class="card">
+              <div class="card-head"><div class="head-primary"><strong>说明</strong></div></div>
+              <p class="body-copy">接口翻译只把结果填入当前输入框或捕获词条的译文框，不会自动写入已保存的词典。请在确认译文后点击“保存更改”。</p>
+              <p class="body-copy">支持：未启用、本地测试 Mock、Edge / Google / Yandex 免费免登录翻译、OpenAI 兼容的 chat completions、DeepL 文本翻译。接口地址和 Key 均保存在本机 <code>api.json</code>，不会随词典导出。</p>
+              <p class="body-copy">免费公共接口优先使用原生批量通道：Edge 每次最多 32 条 / 2,000 字符，Google 官方默认端点通过 <code>/t</code> 每次最多 32 条 / 2,000 字符（编码后 URL 受限），Yandex 英文术语每次最多 50 条 / 1,000 字符；仍按批串行并保持最小间隔（Edge / Yandex 初始 2 秒，Google 初始 3 秒），遇到 429、超时或 5xx 会自动放缓并重试最多 3 次。公共接口可能随时调整或限流，请勿高频请求，失败时可切换其他服务。</p>
+              <p class="body-copy">批量请求必须返回与输入等长、逐项非空的结果才会写回；协议或格式不符时自动回退逐条请求。遇到已确认的限流会停止本次剩余批次，避免继续放大请求量。Google 自定义接口地址不会被自动改写为批量通道。</p>
+              <p class="body-copy" id="apiConfigSummary"></p>
+            </section>
+          </div>
+        </section>
+
+        <section id="ioPage" class="page" hidden>
+          <div class="two-column">
+            <section class="card">
+              <div class="card-head"><div class="head-primary"><strong>导出</strong><span class="head-meta">写入用户目录下的 exports</span></div></div>
+              <div class="form-grid">
+                <label class="field" for="exportScope"><span class="field-label">词典</span><select id="exportScope" class="select"><option value="all">全部</option><option value="names">名称字典</option><option value="parameters">公共参数字典</option><option value="ambiguous">歧义字典</option></select></label>
+                <label class="field" for="exportRange"><span class="field-label">范围</span><select id="exportRange" class="select"><option value="effective">完整词典（内置 + 自定义）</option><option value="overrides">仅用户覆盖层</option></select></label>
+                <label class="field" for="exportFormat"><span class="field-label">格式</span><select id="exportFormat" class="select"><option value="json">JSON</option><option value="text">文本（多行模式格式）</option></select></label>
+              </div>
+              <div class="form-actions">
+                <button id="exportBtn" class="btn btn-primary" type="button">导出文件</button>
+                <button id="openExportDirBtn" class="btn" type="button">打开导出目录</button>
+              </div>
+              <p id="exportStatus" class="inline-status" role="status"></p>
+              <p class="path-line" id="exportPath"></p>
+            </section>
+            <section class="card">
+              <div class="card-head"><div class="head-primary"><strong>导入</strong><span class="head-meta">写入当前用户的覆盖层</span></div></div>
+              <div class="form-grid">
+                <label class="field" for="importMode"><span class="field-label">方式</span><select id="importMode" class="select"><option value="merge">合并到用户层</option><option value="replace">替换所选词典的用户层</option></select></label>
+                <label class="field" for="exportFiles"><span class="field-label">导出目录中的文件</span><select id="exportFiles" class="select"></select></label>
+              </div>
+              <div class="form-actions">
+                <button id="importFromExportsBtn" class="btn btn-primary" type="button">导入所选文件</button>
+                <button id="refreshExportsBtn" class="btn" type="button">刷新文件列表</button>
+              </div>
+              <p class="field-note">也可以选择其他位置的文件：</p>
+              <input id="importFileInput" class="file-input" type="file" accept=".json,.txt,.tsv">
+              <p id="importStatus" class="inline-status" role="status"></p>
+            </section>
+          </div>
+          <section class="card">
+            <div class="card-head"><div class="head-primary"><strong>格式</strong></div></div>
+            <p class="body-copy">JSON 是完整备份格式，可一次导入名称、公共参数和歧义参数。多行文本每行一条，支持 <code>\\</code>、<code>\n</code>、<code>\r</code>、<code>\t</code>、<code>\=</code> 转义：</p>
+            <div class="format-grid">
+              <div><strong>名称</strong><pre>E:match_name=中文
+C:分组 key=中文</pre></div>
+              <div><strong>公共参数</strong><pre>原文=中文</pre></div>
+              <div><strong>歧义参数</strong><pre>插件 key⇥原文=中文</pre></div>
+            </div>
+            <p class="body-copy">文本导出会带 <code># BAE插件汉化:names|parameters|ambiguous</code> 文件头，导入时据此自动识别；删除某行等同于移除该词条的用户覆盖。空译文表示回退到内置译文。</p>
+          </section>
+        </section>
+
+        <section id="aboutPage" class="page" hidden>
+          <div class="two-column about-columns">
+            <section class="card about-card">
+              <div class="card-head"><div class="head-primary"><strong>BAE插件汉化</strong><span class="head-meta">BetterEffects 界面词典扩展</span></div></div>
+              <p class="about-lead">一个本地运行、跟随 BAE 主题的界面词典工具。它只改 BAE 界面显示，不修改 BAE 安装、工程文件或插件。</p>
+              <p class="body-copy">名称字典负责效果与插件分组名称；公共参数字典收录参数标签、按钮标题和下拉项的共同词义；歧义字典按插件覆盖与公共词义不同的特殊用法。</p>
+          <p class="body-copy">当前版本：<strong id="aboutVersion">0.0.15</strong>　Hook ABI：<strong>7</strong></p>
+              <p class="body-copy">主面板：名称与参数实时切换、词典编辑器、自定义快捷键。</p>
+            </section>
+            <section class="card about-card">
+              <div class="card-head"><div class="head-primary"><strong>数据与状态</strong></div></div>
+              <dl class="about-stats">
+                <dt>名称词条</dt><dd id="aboutNames">—</dd>
+                <dt>公共参数</dt><dd id="aboutParameters">—</dd>
+                <dt>歧义参数</dt><dd id="aboutAmbiguous">—</dd>
+                <dt>用户自定义</dt><dd id="aboutUserCount">—</dd>
+                <dt>检测到插件</dt><dd id="aboutPlugins">—</dd>
+                <dt>当前主题</dt><dd id="aboutTheme">—</dd>
+              </dl>
+              <p class="path-line" id="aboutDataPath"></p>
+              <p class="body-copy">快捷键：<code>Ctrl+S</code> 保存，<code>Ctrl+F</code> 搜索，<code>Ctrl+1…7</code> 切换页面。</p>
+            </section>
+          </div>
+          <section class="card about-card about-links-card">
+            <div class="card-head"><div class="head-primary"><strong>链接、网络与更新</strong><span class="head-meta">GitHub 开源仓库</span></div></div>
+            <div class="about-link-row">
+              <button id="aboutProjectBtn" class="btn btn-accent" type="button">项目 GitHub 仓库</button>
+              <button id="aboutBaeBtn" class="btn" type="button">BAE（BetterEffects）仓库</button>
+              <button id="aboutDictionaryRepoBtn" class="btn" type="button">翻译词库仓库</button>
+            </div>
+            <p class="body-copy">本项目以 Apache-2.0 许可证开源。更新通过 GitHub Releases 获取，下载后校验 SHA-256，并在 BAE 完全退出后替换扩展、重新启动 BAE。</p>
+            <div class="about-update-head"><strong>应用更新</strong><span id="updateCurrentVersion" class="head-meta">当前版本 —</span></div>
+            <div class="form-actions about-update-actions">
+              <button id="updateCheckBtn" class="btn btn-accent" type="button">检查更新</button>
+              <button id="updateInstallBtn" class="btn btn-primary" type="button" disabled>下载并安装更新</button>
+              <span id="updateStatus" class="inline-status" role="status">尚未检查更新。</span>
+            </div>
+            <p class="field-note" id="updateNotes" hidden></p>
+            <div class="about-network">
+              <label class="field" for="githubProxyInput">
+                <span class="field-label">GitHub 代理 <span class="field-hint">HTTP/HTTPS 代理；留空时尝试环境变量和 Windows 系统代理</span></span>
+                <input id="githubProxyInput" class="input" type="text" spellcheck="false" autocomplete="off" placeholder="例如 http://127.0.0.1:7890">
+              </label>
+              <label class="toggle-inline about-auto-check"><input id="githubAutoCheck" type="checkbox"> 启动编辑器时检查更新</label>
+              <div class="form-actions">
+                <button id="githubNetworkSaveBtn" class="btn" type="button">保存网络设置</button>
+                <span id="githubNetworkStatus" class="inline-status" role="status"></span>
+              </div>
+            </div>
+          </section>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div id="captureHelpModal" class="modal-backdrop" hidden>
+    <div class="modal help-modal" role="dialog" aria-modal="true" aria-labelledby="captureHelpTitle">
+      <header class="modal-head">
+        <div>
+          <h2 id="captureHelpTitle">自动捕获帮助</h2>
+          <p>全量提取、实时捕获、候选过滤与批量操作说明</p>
+        </div>
+        <button id="captureHelpCloseBtn" class="icon-btn" type="button" aria-label="关闭自动捕获帮助">×</button>
+      </header>
+      <div class="modal-body help-body">
+        <p class="body-copy">编辑器启动后会在后台读取本机 AEX 扫描缓存，提取全部已扫描插件的效果名称、分组名称、参数、下拉项和按钮，保存为全量候选缓存；“名称”和“参数”标签页分别显示两类候选。实时捕获仍在 BAE 拖入或展开插件时补充实际出现的词条。生成候选时会过滤单字母、纯数字/符号、含中文文本，并合并参数的数字后缀变体；已有词典和手工输入内容不会被改写。</p>
+        <div id="captureStatus" class="capture-status"></div>
+        <ul class="help-list">
+          <li>未勾选“仅显示已有译文”时只列待翻译候选；勾选后只列已有词典译文的候选，已译行只读。</li>
+          <li>数字变体只合并参数标签：<code>Float 774 → Float</code>、<code>1 Point 2 → Point</code>；<code>Gamma 2.2</code> 和名称不改写。</li>
+          <li>先勾选候选。批量“接口翻译所选”只填写空草稿，成功后保留勾选，便于继续“加入公共 / 加入歧义 / 加入名称”；加入时会把已填写的草稿批量收录并保存。</li>
+          <li>“删除所选词条”只从候选视图移除，可用“恢复已删除”找回仍在全量缓存中的候选；不会修改任何词典。</li>
+        </ul>
+      </div>
+      <footer class="modal-foot">
+        <span class="head-meta">关闭帮助后可继续编辑。</span>
+        <div class="form-actions">
+          <button id="captureHelpDoneBtn" class="btn btn-primary" type="button">知道了</button>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <div id="pluginModal" class="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="pluginModalTitle">
+      <header class="modal-head">
+        <div>
+          <h2 id="pluginModalTitle">选择插件</h2>
+          <p id="pluginModalHint">从本机 BAE 已扫描到的插件/效果中选择作用域。</p>
+        </div>
+        <button id="pluginCloseBtn" class="icon-btn" type="button" aria-label="关闭插件选择">×</button>
+      </header>
+      <div class="modal-body">
+        <div class="search-wrap">
+          <span class="search-glyph" aria-hidden="true">⌕</span>
+          <input id="pluginSearch" class="search-input" type="search" autocomplete="off" placeholder="搜索插件名称、match_name、分类或文件名…" aria-label="搜索插件">
+        </div>
+        <div id="pluginSelectedLabel" class="modal-selected"></div>
+        <div id="pluginList" class="plugin-list" role="listbox" aria-label="本机插件列表"></div>
+      </div>
+      <footer class="modal-foot">
+        <span id="pluginCount" class="head-meta"></span>
+        <div class="form-actions">
+          <button id="pluginCancelBtn" class="btn" type="button">取消</button>
+          <button id="pluginConfirmBtn" class="btn btn-primary" type="button" disabled>添加到歧义字典</button>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="editor-core.js"></script>
+  <script src="editor.js"></script>
+</body>
+</html>

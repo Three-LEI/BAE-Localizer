@@ -1,0 +1,134 @@
+# BAE插件汉化 · BAE-Localizer
+
+面向 **BetterEffects（BAE）** 的 Windows CEP 界面汉化工具：一个可热切换名称/参数的极简工具栏、分层词典编辑器、全量插件候选提取与实时捕获，以及从 GitHub Releases 自更新。
+
+> 本项目以 Apache-2.0 许可证开源，与 BAE 作者无关联或背书关系。
+> BAE 仓库：<https://github.com/FELIXDAD/BetterEffects>
+
+## 主要功能
+
+- **主面板**：参数开关、名称开关、词典编辑器、自定义快捷键、GitHub 图标与版本号。开关即时生效，状态保存在用户配置目录。
+- **三层词典**：效果/分组名称、公共参数（含按钮标题与下拉项）、按插件/效果限定的歧义参数。Hook 运行时先查歧义层，再查公共层和内置层。
+- **词典编辑器**：名称 / 参数 / 歧义字典的虚拟表格、搜索、筛选、表格与多行文本编辑、JSON/文本导入导出。名称最多按 match_name 与分组 key 唯一确定。
+- **全量自动捕获**：从 BAE 的 AEX 扫描缓存提取全部已扫描插件的名称、参数、下拉项和按钮；实时捕获补充 BAE 实际展示的新词条。支持整行勾选、批量接口翻译、删除/恢复。
+- **只显示已有译文**：自动捕获页未勾选时只列待翻译候选；勾选后只列已有词典译文的候选，已译行只读。
+- **批量翻译保留勾选**：翻译成功后勾选不丢失，可直接继续“加入名称 / 加入公共 / 加入歧义”或“添加到歧义字典 / 加入公共字典”。
+- **免费接口批量提速**：Edge、Google 官方默认端点、Yandex 与 DeepL 按原生批量能力合并请求，同时保留服务级串行队列、最小间隔、退避重试；批量响应长度/顺序/非空校验失败时回退逐条。
+- **在线词典**：名称/参数页可分别从 [BCCandSapphireTranslation](https://github.com/Three-LEI/BCCandSapphireTranslation) 下载 `ZyName.json` 和 `Replace_Map.json`，解析后并入用户词典；原始 JSON 仍以该仓库为准。
+- **应用更新**：“关于”页检查 GitHub Releases，核对资产大小与 SHA-256（GitHub API digest 或 `SHA256SUMS.txt`），验证 ZIP 清单后启动独立安装器；等待 BAE 完全退出，备份旧扩展、替换并重新启动 BAE。
+- **GitHub 代理**：支持手动 HTTP/HTTPS 代理、代理环境变量与 Windows 静态系统代理，设置保存在用户数据目录的 `github.json`。
+
+## 安装
+
+1. 从 [Releases](https://github.com/Three-LEI/BAE-Localizer/releases) 下载最新的 `BAE-Localizer-<版本>.zip` 并解压。
+2. 完全退出 BAE。
+3. 把压缩包内 `local.bae.localizer/` 文件夹安装为：
+   - 常规桌面版：`%APPDATA%\Adobe\CEP\extensions\local.bae.localizer`
+   - 便携 BAE：`<BAE_HOME>\data\CEP\extensions\local.bae.localizer`
+4. 重新启动 BAE，打开 **窗口 ▸ 扩展 ▸ BAE插件汉化**（Window ▸ Extensions）。
+
+压缩包外层还包含 `使用说明.txt`、`user.example.json`、`MinHook` 许可证、项目许可证与第三方声明；这些外层说明不要复制进 CEP 扩展目录。
+
+> 当前发布物是未签名的本地调试扩展，需要本机 CEP PlayerDebugMode 或自行用 Adobe ZXPSignCmd 签名。更新功能只替换用户级扩展目录；若安装在 `Program Files` 等需要管理员权限的位置，请手动更新。
+
+## 自动更新
+
+自动更新完全由“关于”页发起：
+
+- 编辑器启动时最多每 24 小时检查一次最新稳定 Release；可以手动检查或关闭自动检查。
+- 只接受比当前版本更高的严格 `x.y.z` 版本，资产名固定为 `BAE-Localizer-<版本>.zip`。
+- 优先验证 GitHub API 返回的 `digest=sha256:...`；没有 digest 时读取同一 Release 的 `SHA256SUMS.txt`。大小或摘要不符直接拒绝。
+- 下载 ZIP 与本项目自带的 `update.ps1` 都会复制到用户数据目录的 `updates/` 暂存；**不执行下载包里的脚本**。
+- 校验通过后，安装器等待所有使用同一 `bae.exe` 的 BAE 实例退出（最长 15 分钟，不强制结束），等待 CEP/助手释放文件，再把旧扩展移入 `updates/backups/`，把新扩展移入原目录。切换失败会回滚；成功后重新启动 BAE。
+- 安装器只解压 ZIP 中的 `local.bae.localizer/` 子树，拒绝路径穿越、绝对路径、反斜杠、盘符、ADS、控制字符、保留设备名、重复条目和超限条目，并检查 `ExtensionBundleId`、三个 Extension 版本与 `ExtensionBundleVersion`。
+- GitHub 请求只允许 HTTPS、允许的 GitHub 主机链与最多 5 次重定向，不内嵌 Token。当前更新校验基于 HTTPS、GitHub Release 资产 digest/校验和；没有独立的发布者代码签名。
+
+发布新版本时，需要创建 GitHub Release，并上传：
+
+- `BAE-Localizer-<版本>.zip`（由 `package_cep.py` 生成）
+- `SHA256SUMS.txt`（文本格式 `<64位小写sha256>  BAE-Localizer-<版本>.zip`）
+
+## 在线词典与 GitHub 代理
+
+- 项目随包内置的名称/参数词库由最新的 `ZyName.json` 和 `Replace_Map.json` 生成：名称 1,439 条、参数 14,943 条非恒等词条全部纳入，另保留从 BAE AEX 缓存汇总的身份词条与上下文控件映射。内置词库嵌入在 Hook DLL 中，随版本发布更新。
+- 在名称字典或参数字典页点击“下载在线……字典”时，从词库仓库的 `main` 分支下载并解析；名称键匹配为名称/分组，参数键写入公共参数层。若会覆盖已有译文，或同时会保存其他未保存草稿，会先确认。
+- 下载记录在 `online-dictionaries.json`（来源 URL、SHA-256、时间、条数、新增/更新/未变化数量）。
+- 代理在“关于”页设置。留空时依次尝试 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` 和 Windows 静态 `ProxyServer`（`ProxyEnable=1`）。当前只支持 `http://` / `https://` 代理，可带 Basic 认证；不解析 PAC，`socks5://` 也不被本项目 Node 客户端支持。
+
+## 翻译接口
+
+支持：未启用、本地测试 Mock、Edge（免登录）、Google（免登录）、Yandex（免登录）、OpenAI 兼容 chat completions、DeepL。
+
+免费接口的批量大小与保护（实现见 `prototype/cep-panel/editor.js`）：
+
+| 服务 | 请求方式 | 每批上限 | 起步间隔 |
+| --- | --- | --- | --- |
+| Edge | `POST` JSON 字符串数组 | 32 条 / 2,000 字符 | 2 秒 |
+| Google 官方默认端点 | `/translate_a/t?client=dict-chrome-ex`，重复 `q` | 32 条 / 2,000 字符，编码 URL 6,000 字符预算 | 3 秒 |
+| Yandex | 表单重复 `text`，ASCII 术语 | 50 条 / 1,000 字符 | 2 秒 |
+| DeepL | 表单重复 `text` | 32 条 / 4,000 字符 | 付费接口重试 |
+
+- 批量响应必须数量相等、顺序对应且每项非空。协议/格式/大小问题回退逐条；429、403 异常页或重试耗尽会停止本次剩余批次。
+- 请求间隔会在连续故障后放大（Edge/Yandex 最高 6 秒，Google 最高 8 秒），最多尝试 3 次，优先遵循 `Retry-After`（最多 120 秒）。
+- OpenAI 兼容接口、Google 自定义转发端点（非官方主机）仍逐条请求。
+- 这些免费端点是未经承诺的公共接口，可能随时限流、变更或地区不可用。**不要高频调用、批量调大或通过多开绕过限流**；也需要遵守各服务条款。批量/串行限速用于提升正常使用速度，不保证任何配额或可用性。
+
+## 自动捕获筛选
+
+- “仅显示已有译文”未勾选：只显示当前名称/公共/歧义/内置层都还没有译文的候选。
+- 勾选：只显示词典中已有译文的条目，已译行只读；要修改译文请到对应字典页。
+- 批量“接口翻译所选”只处理勾选、未翻译且译文草稿为空的捕获条目；成功后保留勾选；不会覆盖已有词典译文。
+
+## 从源码构建
+
+环境：Windows、Python 3.11+、Node.js 20+、Rust（支持 edition 2024 的 toolchain，含 C 编译器，MinHook 的 C 源码在仓库内）。
+
+```powershell
+# 1. 在仓库根目录准备 Hook 编译时使用的 BAE 参考源码
+git clone https://github.com/FELIXDAD/BetterEffects.git BetterEffects-v0.2.7
+git -C BetterEffects-v0.2.7 checkout v0.2.7
+
+# 2. 构建 Hook 与本地助手
+$env:CARGO_TARGET_DIR = "$PWD\_cargo-target\hook"
+cargo test --manifest-path prototype\label-hook\Cargo.toml --lib
+cargo build --manifest-path prototype\label-hook\Cargo.toml --release
+
+$env:CARGO_TARGET_DIR = "$PWD\_cargo-target\helper"
+cargo test --manifest-path prototype\bridge-helper\Cargo.toml
+cargo build --manifest-path prototype\bridge-helper\Cargo.toml --release
+
+New-Item -ItemType Directory -Force prototype\cep-panel\bin | Out-Null
+Copy-Item _cargo-target\hook\release\bae_label_hook.dll prototype\cep-panel\bin\
+Copy-Item _cargo-target\helper\release\bae-localizer-bridge.exe prototype\cep-panel\bin\
+
+# 3. 测试与打包
+node prototype\tools\test_editor_core.js
+python prototype\tools\package_cep.py --version 0.0.15
+```
+
+- `prototype/cep-panel/bin/` 的二进制是构建产物，不提交到 Git；安装包由打包脚本生成到 `dist/`。
+- 仓库保留 `prototype/dictionary-sources/` 与已生成的 `prototype/cep-panel/dictionary/builtin*.json`。如要重新生成词库：`python prototype\tools\build_dictionary.py`（需要本机 BAE 的 `aex-plugins.json` AEX 缓存，可用 `--cache`、`--reference`、`--catalog` 指定）。
+- 主题调色板由 `python prototype\tools\build_theme.py --skins <BAE>/assets/skins` 生成；仓库已包含生成的 `bae-skins.js`。
+- `package_cep.py` 生成 19 个扩展文件、25 个交付文件/ ZIP 条目，并校验 ZIP CRC。扩展文件数变化时需要同步调整该脚本中的校验值。
+- 发布时不要提交 `dist/`、`_cargo-target/`、`BetterEffects-v0.2.7/` 或任何本地用户词典/API 配置。
+
+## 目录
+
+```text
+prototype/
+  cep-panel/                 CEP 扩展源码（panel/editor/shortcuts/update.ps1/dictionary）
+  bridge-helper/             本地助手（apply / hotkeys / readonly plugin-index）
+  label-hook/                运行时 Hook（Rust + 内置 MinHook 源码）
+  dictionary-sources/         在线名称/参数字典的构建输入快照
+  examples/user.example.json  用户词典示例
+  packaging/使用说明.txt      随包使用说明
+  tools/                      测试、词库/主题生成与打包脚本
+```
+
+## 许可证与声明
+
+- 项目代码：[Apache License 2.0](LICENSE)。
+- 第三方组件与商标声明：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 上游 BAE：<https://github.com/FELIXDAD/BetterEffects>（Apache-2.0）。
+- 在线翻译词库：<https://github.com/Three-LEI/BCCandSapphireTranslation>。
+- 本项目只改界面显示，不修改 BAE 安装、工程文件或插件；Hook 通过运行时指令特征动态识别入口，识别不到时安全降级。

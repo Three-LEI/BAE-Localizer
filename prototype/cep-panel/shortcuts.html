@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>自定义快捷键</title>
+  <script src="bae-skins.js"></script>
+  <script src="theme.js"></script>
+  <script>try { if (window.BaeLocalizerTheme) window.BaeLocalizerTheme.apply(); } catch (_) {}</script>
+  <link rel="stylesheet" href="windows.css">
+  <link rel="stylesheet" href="shortcuts-theme.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="page-header">
+      <div>
+        <div class="kicker">BAE LOCALIZER / SHORTCUTS</div>
+        <h1 class="page-title">自定义快捷键</h1>
+        <p class="page-subtitle">默认为两个开关共用同一个全局快捷键，按一次同时切换；也可以分别录制不同的组合键。</p>
+      </div>
+      <div class="header-side">
+        <span id="statusChip" class="status-chip" data-state="warn">正在读取</span>
+        <button id="closeBtn" class="btn" type="button">关闭</button>
+      </div>
+    </header>
+
+    <div class="shortcut-scroll">
+      <section class="shortcut-card">
+        <div class="shortcut-section">
+          <div class="toggle-row">
+            <div>
+              <span class="toggle-title">启用全局快捷键</span>
+              <span class="toggle-subtitle">由独立的后台助手监听 Windows 热键，主面板的开关会同步变化。</span>
+            </div>
+            <button id="enableToggle" class="toggle-btn" type="button" role="switch" aria-label="启用全局快捷键" aria-checked="false"></button>
+          </div>
+        </div>
+
+        <div class="binding-row">
+          <div>
+            <span class="binding-title">切换名称汉化</span>
+            <span class="binding-sub">开 / 关“名称”开关；共用组合键时会与参数一起切换。</span>
+          </div>
+          <div class="binding-controls">
+            <div id="keycapsNames" class="keycaps" aria-label="名称快捷键"></div>
+            <button id="recordNames" class="btn record-btn" type="button">录制</button>
+          </div>
+        </div>
+
+        <div class="binding-row">
+          <div>
+            <span class="binding-title">切换参数汉化</span>
+            <span class="binding-sub">开 / 关“参数”开关；不会改写效果标题，也可单独设置热键。</span>
+          </div>
+          <div class="binding-controls">
+            <div id="keycapsParams" class="keycaps" aria-label="参数快捷键"></div>
+            <button id="recordParams" class="btn record-btn" type="button">录制</button>
+          </div>
+        </div>
+
+        <p id="shareNotice" class="share-notice" role="status">共用同一快捷键：按一次同时切换“名称”和“参数”。</p>
+
+        <div class="shortcut-footer">
+          <button id="resetBtn" class="btn" type="button">恢复默认</button>
+          <button id="saveBtn" class="btn btn-primary" type="button">保存设置</button>
+        </div>
+      </section>
+      <p id="statusHint" class="status-hint">支持 Ctrl / Alt / Shift 与 A–Z、0–9、F1–F12 的组合，至少包含 Ctrl 或 Alt。</p>
+    </div>
+  </div>
+  <script src="shortcuts.js"></script>
+</body>
+</html>

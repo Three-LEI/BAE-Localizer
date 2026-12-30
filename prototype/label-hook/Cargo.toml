@@ -1,0 +1,28 @@
+[package]
+name = "bae-label-hook"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bae-model = { path = "../../BetterEffects-v0.2.7/crates/bae-model" }
+# ABI-only view of AEX per-instance UI overrides (ParamUi/ParamControls).
+# The structs are unchanged between 0.2.7 and 0.2.10; no host code runs here.
+bae-aex-host = { path = "../../BetterEffects-v0.2.7/crates/bae-aex-host" }
+serde_json = "1"
+
+[build-dependencies]
+cc = "1.11.2"
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+
+# bae-model calls into BAE's patched Loro 1.18 (small-step export APIs).
+# Without these patches the path dependency resolves against crates.io 1.21
+# and fails to compile.
+[patch.crates-io]
+loro-common = { path = "../../BetterEffects-v0.2.7/vendor/loro-common" }
+loro-internal = { path = "../../BetterEffects-v0.2.7/vendor/loro-internal" }

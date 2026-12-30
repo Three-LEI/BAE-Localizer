@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  core-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Editor core tests
+        run: node prototype/tools/test_editor_core.js
+      - name: JavaScript syntax checks
+        run: |
+          node --check prototype/cep-panel/editor.js
+          node --check prototype/cep-panel/editor-core.js
+          node --check prototype/cep-panel/panel.js
+          node --check prototype/cep-panel/shortcuts.js

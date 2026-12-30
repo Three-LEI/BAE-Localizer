@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ExtensionManifest
+  Version="7.0"
+  ExtensionBundleId="local.bae.localizer"
+  ExtensionBundleVersion="0.0.15"
+  ExtensionBundleName="BAE插件汉化">
+  <ExtensionList>
+    <Extension Id="local.bae.localizer.panel" Version="0.0.15"/>
+    <Extension Id="local.bae.localizer.editor" Version="0.0.15"/>
+    <Extension Id="local.bae.localizer.shortcuts" Version="0.0.15"/>
+  </ExtensionList>
+  <ExecutionEnvironment>
+    <HostList>
+      <Host Name="AEFT" Version="[16.0,99.9]"/>
+    </HostList>
+    <LocaleList>
+      <Locale Code="All"/>
+    </LocaleList>
+    <RequiredRuntimeList>
+      <RequiredRuntime Name="CSXS" Version="12.0"/>
+    </RequiredRuntimeList>
+  </ExecutionEnvironment>
+  <DispatchInfoList>
+    <Extension Id="local.bae.localizer.panel">
+      <DispatchInfo>
+        <Resources>
+          <MainPath>./index.html</MainPath>
+          <CEFCommandLine>
+            <Parameter>--enable-nodejs</Parameter>
+          </CEFCommandLine>
+        </Resources>
+        <Lifecycle>
+          <AutoVisible>true</AutoVisible>
+        </Lifecycle>
+        <UI>
+          <Type>Panel</Type>
+          <Menu>BAE插件汉化</Menu>
+          <Geometry>
+            <Size>
+              <Width>256</Width>
+              <Height>32</Height>
+            </Size>
+            <MinSize>
+              <Width>256</Width>
+              <Height>32</Height>
+            </MinSize>
+          </Geometry>
+        </UI>
+      </DispatchInfo>
+    </Extension>
+    <Extension Id="local.bae.localizer.editor">
+      <DispatchInfo>
+        <Resources>
+          <MainPath>./editor.html</MainPath>
+          <CEFCommandLine>
+            <Parameter>--enable-nodejs</Parameter>
+          </CEFCommandLine>
+        </Resources>
+        <Lifecycle>
+          <AutoVisible>true</AutoVisible>
+        </Lifecycle>
+        <UI>
+          <Type>Modeless</Type>
+          <Menu>词典编辑器</Menu>
+          <Geometry>
+            <Size>
+              <Width>960</Width>
+              <Height>650</Height>
+            </Size>
+            <MinSize>
+              <Width>760</Width>
+              <Height>540</Height>
+            </MinSize>
+          </Geometry>
+        </UI>
+      </DispatchInfo>
+    </Extension>
+    <Extension Id="local.bae.localizer.shortcuts">
+      <DispatchInfo>
+        <Resources>
+          <MainPath>./shortcuts.html</MainPath>
+          <CEFCommandLine>
+            <Parameter>--enable-nodejs</Parameter>
+          </CEFCommandLine>
+        </Resources>
+        <Lifecycle>
+          <AutoVisible>true</AutoVisible>
+        </Lifecycle>
+        <UI>
+          <Type>ModalDialog</Type>
+          <Menu>自定义快捷键</Menu>
+          <Geometry>
+            <Size>
+              <Width>600</Width>
+              <Height>580</Height>
+            </Size>
+            <MinSize>
+              <Width>480</Width>
+              <Height>420</Height>
+            </MinSize>
+          </Geometry>
+        </UI>
+      </DispatchInfo>
+    </Extension>
+  </DispatchInfoList>
+</ExtensionManifest>

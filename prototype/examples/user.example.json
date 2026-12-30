@@ -1,0 +1,24 @@
+{
+  "schema_version": 3,
+  "effects": [
+    {
+      "match_name": "S_Glow",
+      "source": "S_Glow",
+      "zh": "S_辉光·我的译名"
+    }
+  ],
+  "categories": [],
+  "parameters": [
+    {
+      "source": "Brightness",
+      "zh": "亮度·我的公共覆盖"
+    }
+  ],
+  "ambiguous_parameters": [
+    {
+      "plugin": "S_Glow",
+      "source": "Brightness",
+      "zh": "S_Glow 的亮度"
+    }
+  ]
+}

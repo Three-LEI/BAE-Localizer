@@ -1,0 +1,26 @@
+# Build outputs
+dist/
+_cargo-target/
+target/
+prototype/cep-panel/bin/
+
+# Local BAE reference source used only at compile time
+BetterEffects-*/
+BetterEffects-v0.2.7/
+
+# Local data and logs
+*.bae
+*.log
+github.json
+api.json
+user.json
+capture*.json
+capture*.jsonl
+online-dictionaries.json
+updates/
+
+# Python / editor artifacts
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

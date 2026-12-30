@@ -1,0 +1,250 @@
+/* Compact CEP toolbar. Geometry follows the reference workspace. All colors
+   come from the active BAE skin via theme.js (values below are safe defaults
+   before the theme script runs). */
+:root {
+  --bae-panel-bg: #1b1f2e;
+  --bae-surface: #202537;
+  --bae-field: #141824;
+  --bae-hover: #252b3e;
+  --bae-pressed: #2f3650;
+  --bae-control: #3a4260;
+  --bae-text: #c3c7d3;
+  --bae-text-dim: #9aa2bb;
+  --bae-text-disabled: #545c77;
+  --bae-accent: #2fd2b8;
+  --bae-accent-hover: #6be3cf;
+  --bae-on-accent: #ffffff;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--bae-panel-bg);
+  color: var(--bae-text);
+  overflow: hidden;
+  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+body {
+  overflow-y: auto;
+}
+
+body::-webkit-scrollbar {
+  width: 6px;
+}
+
+body::-webkit-scrollbar-thumb {
+  background: var(--bae-control);
+  border-radius: 3px;
+}
+
+.container {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  align-content: flex-start;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 100%;
+  padding: 2px;
+  box-sizing: border-box;
+}
+
+.panel-control {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 62px;
+  max-width: calc(100% - 2px);
+  height: 26px;
+  margin: 1px;
+  padding: 2px 4px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 6px;
+  outline: none;
+  background: transparent;
+  color: var(--bae-text-dim);
+  font: inherit;
+  font-weight: 400;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.panel-control:focus {
+  outline: none;
+}
+
+.panel-control:hover:not(:disabled) {
+  background: var(--bae-hover);
+}
+
+.panel-control:active:not(:disabled) {
+  background: var(--bae-pressed);
+}
+
+.panel-control:focus-visible .control-label {
+  text-decoration: underline;
+  text-decoration-color: var(--bae-accent);
+}
+
+.icon-control:focus-visible svg {
+  filter: drop-shadow(0 0 2px var(--bae-accent));
+}
+
+.panel-control:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.control-label {
+  flex: 0 0 auto;
+  color: var(--bae-text);
+  transition: color 140ms ease;
+}
+
+.switch-control.on .control-label {
+  color: var(--bae-accent);
+}
+
+.switch-control.off .control-label {
+  color: var(--bae-text-dim);
+}
+
+.switch-track {
+  position: relative;
+  display: block;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 16px;
+  margin-left: 4px;
+  box-sizing: border-box;
+  border: 1px solid var(--bae-control);
+  border-radius: 8px;
+  background: var(--bae-field);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+  transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+.switch-track::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--bae-text-dim);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  transform: translateX(0);
+  transition: transform 160ms cubic-bezier(0.2, 0, 0.2, 1), background-color 160ms ease;
+}
+
+.switch-control:hover:not(:disabled) .switch-track {
+  border-color: var(--bae-text-dim);
+}
+
+.switch-control.on .switch-track {
+  background: var(--bae-accent);
+  border-color: var(--bae-accent);
+}
+
+.switch-control.on:hover:not(:disabled) .switch-track {
+  background: var(--bae-accent-hover);
+  border-color: var(--bae-accent-hover);
+}
+
+.switch-control.on .switch-track::after {
+  transform: translateX(14px);
+  background: var(--bae-on-accent);
+}
+
+.icon-control {
+  width: 20px;
+  margin: 1px 2px;
+  padding: 0;
+  color: var(--bae-text-dim);
+}
+
+.icon-control svg {
+  display: block;
+  flex: 0 0 auto;
+}
+
+.icon-control:hover:not(:disabled) {
+  color: var(--bae-accent);
+}
+
+.cep-version {
+  flex: 0 0 auto;
+  align-self: center;
+  margin: 1px 4px 1px auto;
+  color: var(--bae-accent);
+  font-family: "Bahnschrift SemiCondensed", "Bahnschrift", "Arial Narrow", "Segoe UI", sans-serif;
+  font-stretch: condensed;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  letter-spacing: -0.15px;
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: default;
+  transform: scaleX(0.86);
+  transform-origin: right center;
+}
+
+body[data-compatibility="checking"] .cep-version {
+  color: var(--bae-text-dim);
+}
+
+body[data-compatibility="partial"] .cep-version,
+body[data-compatibility="unavailable"] .cep-version {
+  color: var(--bae-warning);
+  cursor: help;
+}
+
+@media (min-width: 180px) {
+  .container {
+    padding-right: 46px;
+  }
+
+  .cep-version {
+    position: absolute;
+    top: 8px;
+    right: 5px;
+    margin: 0;
+  }
+}
+
+@media (max-width: 72px) {
+  .switch-control {
+    flex-direction: column;
+    height: 32px;
+    padding: 1px 2px;
+  }
+
+  .switch-track {
+    flex: 0 0 14px;
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel-control,
+  .control-label,
+  .switch-track,
+  .switch-track::after {
+    transition: none;
+  }
+}
