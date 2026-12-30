@@ -79,7 +79,7 @@
   const Net = window.BaeGithubNet || null;
 
   const PRODUCT = "BAE插件汉化";
-  const VERSION = "0.0.19";
+  const VERSION = "0.0.20";
   const DICT_ROW_HEIGHT = 54;
   const DICT_OVERSCAN = 4;
   const CAPTURE_ROW_HEIGHT = 64;

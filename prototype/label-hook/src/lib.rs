@@ -24,7 +24,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use bae_aex_host::ipc::{ParamControls, ParamUi};
@@ -55,6 +55,7 @@ const RESOLVE_BROWSER_UI_HOOK_FAILED: u32 = 4096;
 const RESOLVE_BROWSER_ROWS_HOOK_FAILED: u32 = 8192;
 const RESOLVE_UI_TR_HOOK_FAILED: u32 = 16384;
 const RESOLVE_TIMELINE_UI_HOOK_FAILED: u32 = 32768;
+const RESOLVE_BROWSER_LISTED_HOOK_FAILED: u32 = 65536;
 
 const BUILTIN_JSON: &str = include_str!("../../cep-panel/dictionary/builtin.json");
 const BUILTIN_CONTROLS_JSON: &str =
@@ -75,6 +76,9 @@ type BrowserUiFn = unsafe fn(*mut c_void, *mut c_void, *mut c_void);
 // returned through a hidden sret pointer in rcx; rdx is the iterator state.
 // We only forward both pointers and never inspect Row.
 type BrowserRowsFn = unsafe fn(*mut c_void, *mut c_void);
+// 0.2.13 `effects::browser::listed(&Resources) -> Arc<[Row]>`. Rust's
+// ScalarPair ABI returns the Arc reference and slice length in rax/rdx.
+type BrowserListedFn = unsafe fn(*mut c_void) -> (*mut c_void, usize);
 // bae_ui::i18n::tr(&str) -> &str.
 type UiTrFn = unsafe fn(&str) -> &str;
 // Timeline panel: `timeline::impl$10::ui(&mut self, ui, cx)`, same ABI as the
@@ -95,6 +99,7 @@ static ORIG_REGISTERED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut())
 static ORIG_INSTANCE_CONTROLS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static ORIG_BROWSER_UI: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static ORIG_BROWSER_ROWS: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static ORIG_BROWSER_LISTED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static ORIG_UI_TR: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static ORIG_TIMELINE_UI: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static TIMELINE_TOGGLE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -103,9 +108,18 @@ static STATE_BASE: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
 static STARTED: AtomicBool = AtomicBool::new(false);
 static BROWSER_NAMES_READY: AtomicBool = AtomicBool::new(false);
 static TIMELINE_REFRESH_READY: AtomicBool = AtomicBool::new(false);
-static UI_LANG_ATOMIC: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
-static LAST_BROWSER_CACHE_GENERATION: AtomicU32 = AtomicU32::new(u32::MAX - 1);
-static LAST_BROWSER_NAMES_ENABLED: AtomicBool = AtomicBool::new(false);
+static LISTED_CACHE_SEEN: AtomicBool = AtomicBool::new(false);
+static LAST_LISTED_GENERATION: AtomicU32 = AtomicU32::new(u32::MAX - 1);
+static LAST_LISTED_NAMES_ENABLED: AtomicBool = AtomicBool::new(false);
+static LISTED_CACHE_LAYOUT: OnceLock<ListedCacheLayout> = OnceLock::new();
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ListedCacheLayout {
+    /// Address of the `_tls_index`-style u32 used by the compiled function.
+    tls_index_address: usize,
+    /// Offset of `RefCell<Option<Listed>>` inside the current thread's TLS block.
+    cell_offset: usize,
+}
 
 // `PanelContext::stage` is field 5 of the 0.2.12 live panel context (size 72).
 // The offset is read only by the open_all fallback, selected solely when the
@@ -253,7 +267,7 @@ unsafe extern "C" {
 //  116 u32 resolved TimelinePanel::toggle RVA (called, not hooked)
 //  120 u32 timeline row-cache refresh requests
 //  124 u32 plug-in effect-row iterator calls (browser row-cache builds)
-//  128 u32 browser row-cache language refreshes
+//  128 u32 browser row-cache invalidations
 // ---------------------------------------------------------------------------
 
 fn state_u32(offset: usize) -> u32 {
@@ -1574,70 +1588,137 @@ unsafe fn hook_timeline_ui(panel: *mut c_void, ui: *mut c_void, cx: *mut c_void)
     unsafe { original(panel, ui, cx) };
 }
 
-/// The browser's `tr` wrapper begins by loading the one-byte BAE language
-/// atomic through a RIP-relative `mov`. Recover that atomic from the validated
-/// wrapper entry. This is only used to invalidate BAE 0.2.13's cached effect
-/// rows once after the Hook/dictionary changes; the value is restored before
-/// returning from the browser UI entry.
-unsafe fn ui_lang_atomic_from_wrapper(addr: *const u8) -> Option<*mut u8> {
-    const PREFIX: [u8; 14] = [
-        0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0xd6, 0x48, 0x89, 0xcf, 0x8a, 0x05,
-    ];
-    let bytes = unsafe { std::slice::from_raw_parts(addr, 18) };
-    if bytes[..14] != PREFIX {
-        return None;
-    }
-    let displacement = i32::from_le_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]) as isize;
-    Some(unsafe { addr.offset(18 + displacement).cast_mut() })
+fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|window| window == needle)
 }
 
-/// BAE 0.2.13 caches browser rows under the host i18n language. If the browser
-/// was drawn before the extension injected the Hook, its effect-row names were
-/// frozen before our name dictionary could participate. A one-frame language
-/// switch makes `listed()` rebuild that cache while the Hook translates the
-/// rows, then the original host language is restored for subsequent frames.
-unsafe fn begin_browser_cache_refresh() -> Option<u8> {
-    if !BROWSER_NAMES_READY.load(Ordering::Acquire) {
+/// Extract the native-TLS index location and TLS-block offset used by BAE
+/// 0.2.13's `listed()` cache. The loaded TLS index and the fixed instruction
+/// sequence are both validated before any cache memory is touched.
+fn browser_listed_cache_layout(addr: *const u8) -> Option<ListedCacheLayout> {
+    const TLS_ACCESS: [u8; 9] = [0x65, 0x48, 0x8b, 0x0c, 0x25, 0x58, 0x00, 0x00, 0x00];
+    let bytes = unsafe { std::slice::from_raw_parts(addr, 0x120) };
+    let tls_pos = bytes.windows(TLS_ACCESS.len()).position(|w| w == TLS_ACCESS)?;
+    let load = tls_pos.checked_sub(6)?;
+    if bytes.get(load..load + 2)? != [0x8b, 0x05] {
         return None;
     }
-    let generation = DICTIONARY_GENERATION.load(Ordering::Acquire);
-    if LAST_BROWSER_CACHE_GENERATION.load(Ordering::Acquire) == generation {
+    if bytes.get(tls_pos + 9..tls_pos + 13)? != [0x48, 0x8b, 0x04, 0xc1] {
         return None;
     }
-    let names = names_enabled();
-    let was_names = LAST_BROWSER_NAMES_ENABLED.swap(names, Ordering::AcqRel);
-    if !names && !was_names {
-        // The name layer was never on. Parameters do not affect BAE's
-        // browser-row cache, so there is nothing to invalidate.
-        LAST_BROWSER_CACHE_GENERATION.store(generation, Ordering::Release);
+    if bytes.get(tls_pos + 13..tls_pos + 16)? != [0x4c, 0x8d, 0xa0] {
         return None;
     }
-    let pointer = UI_LANG_ATOMIC.load(Ordering::Acquire);
-    if pointer.is_null() {
+    let displacement = i32::from_le_bytes(bytes.get(load + 2..load + 6)?.try_into().ok()?);
+    let cell_offset =
+        u32::from_le_bytes(bytes.get(tls_pos + 16..tls_pos + 20)?.try_into().ok()?) as usize;
+    if cell_offset == 0 || cell_offset >= 0x100_000 {
         return None;
     }
-    let language = unsafe { &*pointer.cast::<AtomicU8>() };
-    let previous = language.load(Ordering::Relaxed);
-    if previous > 1 {
+    if !bytes_contain(bytes, &[0x49, 0x8d, 0x54, 0x24, 0x08])
+        || !bytes_contain(bytes, &[0x41, 0x8a, 0x44, 0x24, 0x28, 0x3c, 0x02])
+    {
         return None;
     }
-    LAST_BROWSER_CACHE_GENERATION.store(generation, Ordering::Release);
-    language.store(if previous == 1 { 0 } else { 1 }, Ordering::Relaxed);
-    bump_counter(128);
-    Some(previous)
+    let next = (addr as usize).checked_add(tls_pos)?;
+    let tls_index_address = next.checked_add_signed(displacement as isize)?;
+    Some(ListedCacheLayout {
+        tls_index_address,
+        cell_offset,
+    })
 }
 
-unsafe fn finish_browser_cache_refresh(previous: Option<u8>) {
-    let Some(previous) = previous else {
-        return;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListedCacheInvalidation {
+    NotFound,
+    Invalidated,
+    Busy,
+    Unavailable,
+}
+
+/// Reads the current thread's native-TLS module block. BAE's compiled
+/// `thread_local!` cell uses `_tls_index` against `gs:[0x58]`, which is not the
+/// TlsAlloc slot namespace used by `TlsGetValue`.
+unsafe fn native_tls_block(index: u32) -> *mut u8 {
+    if index >= 0x10000 {
+        return std::ptr::null_mut();
+    }
+    let array: *const *mut u8;
+    unsafe {
+        std::arch::asm!(
+            "mov {}, gs:[0x58]",
+            out(reg) array,
+            options(nostack, readonly, preserves_flags)
+        );
+    }
+    if array.is_null() {
+        return std::ptr::null_mut();
+    }
+    unsafe { *array.add(index as usize) }
+}
+
+/// Marks only the current thread's cached effect rows as stale by writing
+/// `Lang` sentinel 2. BAE's own `listed()` then rebuilds under the unchanged
+/// host language, so no language frame or scroll position is disturbed.
+unsafe fn invalidate_browser_listed_cache() -> ListedCacheInvalidation {
+    let Some(layout) = LISTED_CACHE_LAYOUT.get() else {
+        return ListedCacheInvalidation::Unavailable;
     };
-    let pointer = UI_LANG_ATOMIC.load(Ordering::Acquire);
-    if !pointer.is_null() {
-        let language = unsafe { &*pointer.cast::<AtomicU8>() };
-        let flipped = if previous == 1 { 0 } else { 1 };
-        // Leave a host language change made while the browser UI ran intact.
-        let _ = language.compare_exchange(flipped, previous, Ordering::Relaxed, Ordering::Relaxed);
+    let tls_index = unsafe { std::ptr::read_volatile(layout.tls_index_address as *const u32) };
+    let block = unsafe { native_tls_block(tls_index) };
+    if block.is_null() {
+        return ListedCacheInvalidation::Unavailable;
     }
+    let cell = unsafe { block.cast::<u8>().add(layout.cell_offset) };
+    let rows = unsafe { std::ptr::read_volatile(cell.add(8).cast::<usize>()) };
+    if rows == 0 {
+        return ListedCacheInvalidation::NotFound;
+    }
+    let borrow = unsafe { std::ptr::read_volatile(cell.cast::<isize>()) };
+    if borrow != 0 {
+        return ListedCacheInvalidation::Busy;
+    }
+    unsafe { std::ptr::write_volatile(cell.add(0x28), 2) };
+    ListedCacheInvalidation::Invalidated
+}
+
+/// 0.2.13 browser list entry. Its thread-local cache survives dictionary flag
+/// changes because BAE's own registry generation and host language do not
+/// change. Invalidate that cache only when the extension's generation or name
+/// flag changes, then let the original function rebuild under host language.
+unsafe fn hook_browser_listed(resources: *mut c_void) -> (*mut c_void, usize) {
+    let pointer = ORIG_BROWSER_LISTED.load(Ordering::Acquire);
+    if pointer.is_null() {
+        return (std::ptr::null_mut(), 0);
+    }
+    let original: BrowserListedFn = unsafe { std::mem::transmute(pointer) };
+    let names = names_enabled();
+    let was_names = LAST_LISTED_NAMES_ENABLED.swap(names, Ordering::AcqRel);
+    let generation = state_u32(36);
+    let seen = LISTED_CACHE_SEEN.load(Ordering::Acquire);
+    let generation_changed =
+        seen && LAST_LISTED_GENERATION.load(Ordering::Acquire) != generation;
+    let names_changed = seen && names != was_names;
+    let refresh = (names || was_names) && (!seen || generation_changed || names_changed);
+    let mut retry = false;
+    if refresh {
+        match unsafe { invalidate_browser_listed_cache() } {
+            ListedCacheInvalidation::Invalidated => bump_counter(128),
+            ListedCacheInvalidation::NotFound => {}
+            ListedCacheInvalidation::Busy | ListedCacheInvalidation::Unavailable => retry = true,
+        }
+    }
+    let rows = unsafe { original(resources) };
+    LISTED_CACHE_SEEN.store(true, Ordering::Release);
+    LAST_LISTED_GENERATION.store(
+        if retry {
+            generation.wrapping_sub(1)
+        } else {
+            generation
+        },
+        Ordering::Release,
+    );
+    rows
 }
 
 /// Enters the Effects & Presets panel scope. All category-name lookups are
@@ -1649,9 +1730,7 @@ unsafe fn hook_browser_ui(panel: *mut c_void, ui: *mut c_void, cx: *mut c_void) 
     }
     let original: BrowserUiFn = unsafe { std::mem::transmute(pointer) };
     let previous = IN_EFFECTS_BROWSER.with(|flag| flag.replace(true));
-    let language_to_restore = unsafe { begin_browser_cache_refresh() };
     unsafe { original(panel, ui, cx) };
-    unsafe { finish_browser_cache_refresh(language_to_restore) };
     IN_EFFECTS_BROWSER.with(|flag| flag.set(previous));
 }
 
@@ -1762,13 +1841,10 @@ pub extern "system" fn bae_label_hook_start() {
     let browser_rows_addr = resolution
         .browser_rows
         .map(|rva| (base + rva) as *mut c_void);
+    let browser_listed_addr = resolution
+        .browser_listed
+        .map(|rva| (base + rva) as *mut c_void);
     let ui_tr_addr = resolution.ui_tr.map(|rva| (base + rva) as *mut c_void);
-    if resolution.browser_cache_refresh
-        && let Some(addr) = ui_tr_addr
-    {
-        let language = unsafe { ui_lang_atomic_from_wrapper(addr.cast::<u8>()) };
-        UI_LANG_ATOMIC.store(language.unwrap_or(std::ptr::null_mut()), Ordering::Release);
-    }
     let timeline_ui_addr = resolution
         .timeline_ui
         .map(|rva| (base + rva) as *mut c_void);
@@ -1952,6 +2028,32 @@ pub extern "system" fn bae_label_hook_start() {
             if browser_ui_ok && browser_rows_ok && ui_tr_ok {
                 BROWSER_NAMES_READY.store(true, Ordering::Release);
                 capabilities |= resolve::CAP_BROWSER_NAMES;
+                if resolution.browser_cache_refresh {
+                    if let Some(addr) = browser_listed_addr {
+                        if let Some(layout) = browser_listed_cache_layout(addr.cast::<u8>()) {
+                            let _ = LISTED_CACHE_LAYOUT.set(layout);
+                            let created = unsafe {
+                                MH_CreateHook(
+                                    addr,
+                                    hook_browser_listed as *const () as *mut c_void,
+                                    ORIG_BROWSER_LISTED.as_ptr(),
+                                )
+                            };
+                            let enabled = if created == 0 {
+                                unsafe { MH_EnableHook(addr) }
+                            } else {
+                                -1
+                            };
+                            if created == 0 && enabled == 0 {
+                                // Direct row-cache invalidation is active.
+                            } else {
+                                errors |= RESOLVE_BROWSER_LISTED_HOOK_FAILED;
+                            }
+                        } else {
+                            errors |= RESOLVE_BROWSER_LISTED_HOOK_FAILED;
+                        }
+                    }
+                }
             }
         }
         // Timeline labels are cached in the panel's RowsCache. Hook its
@@ -2975,22 +3077,28 @@ mod tests {
     }
 
     #[test]
-    fn browser_language_atomic_is_recovered_from_the_tr_wrapper() {
-        let mut wrapper = [0u8; 64];
-        let start = 8usize;
-        wrapper[start..start + 14].copy_from_slice(&[
-            0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0xd6, 0x48, 0x89, 0xcf, 0x8a,
-            0x05,
-        ]);
-        let displacement = 16i32;
-        wrapper[start + 14..start + 18].copy_from_slice(&displacement.to_le_bytes());
-        let recovered = unsafe { ui_lang_atomic_from_wrapper(wrapper.as_ptr().add(start)) };
+    fn browser_listed_cache_layout_validates_tls_and_fields() {
+        let mut code = [0u8; 0x120];
+        let tls = 0x52usize;
+        code[tls - 6..tls - 4].copy_from_slice(&[0x8b, 0x05]);
+        let displacement = 0x1234i32;
+        code[tls - 4..tls].copy_from_slice(&displacement.to_le_bytes());
+        code[tls..tls + 9]
+            .copy_from_slice(&[0x65, 0x48, 0x8b, 0x0c, 0x25, 0x58, 0x00, 0x00, 0x00]);
+        code[tls + 9..tls + 13].copy_from_slice(&[0x48, 0x8b, 0x04, 0xc1]);
+        code[tls + 13..tls + 16].copy_from_slice(&[0x4c, 0x8d, 0xa0]);
+        code[tls + 16..tls + 20].copy_from_slice(&0x1538u32.to_le_bytes());
+        code[0x90..0x95].copy_from_slice(&[0x49, 0x8d, 0x54, 0x24, 0x08]);
+        code[0xa0..0xa7].copy_from_slice(&[0x41, 0x8a, 0x44, 0x24, 0x28, 0x3c, 0x02]);
+
+        let layout = browser_listed_cache_layout(code.as_ptr()).unwrap();
+        assert_eq!(layout.cell_offset, 0x1538);
         assert_eq!(
-            recovered,
-            Some(unsafe { wrapper.as_ptr().add(start + 18 + displacement as usize).cast_mut() })
+            layout.tls_index_address,
+            code.as_ptr() as usize + tls + displacement as usize
         );
 
-        wrapper[start] ^= 1;
-        assert!(unsafe { ui_lang_atomic_from_wrapper(wrapper.as_ptr().add(start)) }.is_none());
+        code[tls - 6] = 0;
+        assert!(browser_listed_cache_layout(code.as_ptr()).is_none());
     }
 }

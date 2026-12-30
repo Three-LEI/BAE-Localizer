@@ -25,6 +25,7 @@ pub const RESOLVE_BROWSER_ROWS_MISSING: u32 = 128;
 pub const RESOLVE_UI_TR_MISSING: u32 = 256;
 pub const RESOLVE_TIMELINE_UI_MISSING: u32 = 512;
 pub const RESOLVE_TIMELINE_TOGGLE_MISSING: u32 = 1024;
+pub const RESOLVE_BROWSER_LISTED_MISSING: u32 = 2048;
 
 const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
@@ -132,6 +133,20 @@ const BROWSER_ROWS_PATTERNS: &[&str] = &[
      4c 39 e9 74 ?? 48 8d 69 48 48 89 2f",
 ];
 
+// 0.2.13 `effects::browser::listed()` whose returned `Arc<[Row]>` is cached in
+// a thread-local keyed by the registry generation and host language. The long
+// prologue and per-frame lookup distinguish it from the older browser entry and
+// the effect-row iterator. The final part pins the native-TLS lookup used to
+// locate that cache without touching the host language.
+const BROWSER_LISTED_PATTERNS: &[&str] = &[
+    "41 57 41 56 41 55 41 54 56 57 55 53 48 81 EC F8 01 00 00 \
+     48 89 CE E8 ?? ?? ?? ?? 49 89 C6 48 85 C0 74 ?? F0 48 FF 0A \
+     75 ?? 48 89 D1 E8 ?? ?? ?? ?? 49 8D 4E 10 E8 ?? ?? ?? ?? \
+     48 89 C7 EB ?? 31 FF 8A 05 ?? ?? ?? ?? 3C 01 0F 94 C3 \
+     8B 05 ?? ?? ?? ?? 65 48 8B 0C 25 58 00 00 00 48 8B 04 C1 \
+     4C 8D A0 ?? ?? ?? ??",
+];
+
 // bae_ui::i18n::tr(&str) -> &str. The browser calls this wrapper directly for
 // both effect rows and category labels; it registers the shell strings and
 // tail-jumps to bae_i18n::tr. Pinning only this wrapper keeps the new name
@@ -192,6 +207,7 @@ pub struct Resolution {
     pub browser_ui: Option<usize>,
     pub browser_cache_refresh: bool,
     pub browser_rows: Option<usize>,
+    pub browser_listed: Option<usize>,
     pub ui_tr: Option<usize>,
     pub timeline_ui: Option<usize>,
     pub timeline_toggle: Option<usize>,
@@ -391,6 +407,7 @@ pub unsafe fn resolve(base: *const u8) -> Resolution {
         browser_ui: None,
         browser_cache_refresh: false,
         browser_rows: None,
+        browser_listed: None,
         ui_tr: None,
         timeline_ui: None,
         timeline_toggle: None,
@@ -447,6 +464,7 @@ pub unsafe fn resolve(base: *const u8) -> Resolution {
     result.browser_cache_refresh =
         cached_browser_ui.is_some() && cached_browser_ui == result.browser_ui;
     result.browser_rows = resolve_one(BROWSER_ROWS_PATTERNS, &sections, base, table, true);
+    result.browser_listed = resolve_one(BROWSER_LISTED_PATTERNS, &sections, base, table, true);
     result.ui_tr = resolve_one(UI_TR_PATTERNS, &sections, base, table, true);
     result.timeline_ui = resolve_one(TIMELINE_UI_PATTERNS, &sections, base, table, true);
     result.timeline_toggle = resolve_one(TIMELINE_TOGGLE_PATTERNS, &sections, base, table, true);
@@ -473,6 +491,9 @@ pub unsafe fn resolve(base: *const u8) -> Resolution {
     }
     if result.browser_rows.is_none() {
         result.errors |= RESOLVE_BROWSER_ROWS_MISSING;
+    }
+    if result.browser_cache_refresh && result.browser_listed.is_none() {
+        result.errors |= RESOLVE_BROWSER_LISTED_MISSING;
     }
     if result.ui_tr.is_none() {
         result.errors |= RESOLVE_UI_TR_MISSING;
@@ -507,6 +528,7 @@ mod tests {
         assert_eq!(parse_pattern(BROWSER_UI_PATTERNS[1]).unwrap().len(), 51);
         assert_eq!(parse_pattern(BROWSER_UI_PATTERNS[2]).unwrap().len(), 80);
         assert_eq!(parse_pattern(BROWSER_ROWS_PATTERNS[0]).unwrap().len(), 59);
+        assert_eq!(parse_pattern(BROWSER_LISTED_PATTERNS[0]).unwrap().len(), 102);
         assert_eq!(parse_pattern(UI_TR_PATTERNS[0]).unwrap().len(), 44);
         assert_eq!(parse_pattern(TIMELINE_UI_PATTERNS[0]).unwrap().len(), 49);
         assert_eq!(parse_pattern(TIMELINE_TOGGLE_PATTERNS[0]).unwrap().len(), 40);

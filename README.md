@@ -21,12 +21,12 @@
 - **在线词典**：名称/参数页可分别从 [BCCandSapphireTranslation](https://github.com/Three-LEI/BCCandSapphireTranslation) 下载 `ZyName.json` 和 `Replace_Map.json`，直连超时后自动改用 gh-proxy.com、ghproxy.net 或 jsDelivr，解析后并入用户词典；原始 JSON 仍以该仓库为准。
 - **应用更新**：外部主面板自动检查更新清单，只有发现新版本才显示“更新”按钮并打开编辑器“关于”页；下载优先直连 GitHub Release，失败后使用公共镜像，核对资产大小与 SHA-256 后启动独立安装器；等待 BAE 完全退出，备份旧扩展、替换并重新启动 BAE。没有 GitHub 代理输入框，也不需要保存网络设置。
 
-## 当前版本 0.0.19
+## 当前版本 0.0.20
 
+- 修复切换名称汉化时 BAE 0.2.13“效果和预设”出现闪烁、偶发不刷新以及滚动位置跳动的问题：0.0.20 不再临时切换 BAE 全局语言，而是识别 `effects::browser::listed()` 的线程局部行缓存，仅在词典代次或名称开关变化时把该缓存标记为失效，让 BAE 在原宿主语言下重建。名称关闭路径现在也能立即刷新，同一开关下再次保存词典也会刷新；重复应用相同状态不会重建。0.2.12 及更早版本不启用这项 0.2.13 专用缓存 Hook。
 - 手动新增弹窗只保留中文译文输入；效果/参数等选择器搜索框上下边距恢复紧凑。
 - 移除“恢复已删除内置”，改为仅保存前可用的“撤销删除”；保存成功后撤销栈清空，保存后的删除持续生效。
 - 修复歧义字典页在标题切换后仍残留公共参数列表的问题；现在只显示歧义词条。
-- 修复 BAE 0.2.13“效果和预设”面板分组已汉化、插件效果名仍为英文的问题：仅针对 0.2.13 的缓存型效果行入口，在字典代次变化后触发一次行缓存重建，并恢复宿主语言；0.2.12 及更早版本不会因此切换语言。
 - 发布包见 [Releases](https://github.com/Three-LEI/BAE-Localizer/releases)，更新清单见 [update.json](update.json)。
 
 ## 安装
@@ -118,7 +118,7 @@ Copy-Item _cargo-target\helper\release\bae-localizer-bridge.exe prototype\cep-pa
 # 3. 测试与打包
 node prototype\tools\test_editor_core.js
 node prototype\tools\test_network.js
-python prototype\tools\package_cep.py --version 0.0.19
+python prototype\tools\package_cep.py --version 0.0.20
 ```
 
 - `prototype/cep-panel/bin/` 的二进制是构建产物，不提交到 Git；安装包由打包脚本生成到 `dist/`。
