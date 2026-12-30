@@ -546,7 +546,7 @@
     const policies = {
       edge: { maxItems: 32, maxChars: 2000, safeText: true },
       google: { maxItems: 32, maxChars: 2000, maxEncodedChars: 6000, safeText: true },
-      yandex: { maxItems: 50, maxChars: 1000, asciiOnly: true },
+      yandex: { maxItems: 50, maxChars: 1000, asciiOnly: true, safeText: true },
       deepl: { maxItems: 32, maxChars: 4000, safeText: true },
       mock: { maxItems: 100, maxChars: 100000 },
     };

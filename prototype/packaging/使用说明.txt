@@ -349,8 +349,8 @@ GitHub、在线词典与自动更新
   · Google：官方默认端点使用
     https://translate.googleapis.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=zh-CN
     并重复 q=... 批量请求；同时兼容返回扁平字符串数组和 [译文, 语言] 数组。
-    若用户在界面填写自定义地址，仍使用原 /translate_a/single（client=gtx）逐条
-    GET，不会擅自改写自定义端点；
+    若用户在界面填写非官方主机的自定义/转发地址，仍使用原
+    /translate_a/single（client=gtx）逐条 GET，不会擅自改写自定义端点；
   · Yandex：向 https://translate.yandex.net/api/v1/tr.json/translate 发送表单
     srv=android、随机 ucid、lang=en-zh、重复 text=...；ASCII 术语可整批请求，
     含中文/非 ASCII 的原文按单条发送。
@@ -525,6 +525,19 @@ GitHub、在线词典与自动更新
   `FEC` 共 137 个插件/效果、`BCC` 共 507 个、`FiltersAndEffects` 为 0 个；
   打开后取消，未选择插件。编辑器核心单元测试 17 项通过。测试未写入词典；
   临时全量缓存已删除，隔离 user.json 恢复基线，所有测试 BAE 已结束。
+- 0.0.15 功能验收（隔离 0.2.12，全部使用隔离 home 与测试工程）：核心测试
+  21 项、Hook 库测试 8 项通过；新 Hook 8,138,752 字节，SHA-256
+  `aec295974d51a8e9111e80085ceb1a0961630284bd092fd725bee4d5164c8389`。
+  在线参数下载解析 14,943 条并与内置词库一致；在线名称下载解析 1,439 条，
+  对测试基线中的 2 条用户覆盖弹出确认后取消。自动捕获勾选“仅显示已有译文”
+  后只列已有译文条目；Mock 批量翻译 3 条成功后仍为“已选 3 项”，并直接
+  “加入名称”写入 3 条且刷新 BAE。Edge 真实批量请求 3 条 FEC 参数从点击到
+  三条译文写回约 2.07 秒，三条勾选保留。隔离 0.2.12 的 0.0.14 通过真实
+  GitHub Release 更新到 0.0.15：发现版本、大小与 SHA-256 校验、暂存、BAE
+  退出后替换并自动重启、状态 done，旧扩展备份保留；另以隔离副本与替身
+  BAE 进程验证了更新压缩包校验、失败保护以及重启时保留原项目命令行参数。
+  测试中的 api.json、github.json、online-dictionaries.json、updates、临时
+  全量缓存和测试写入的 3 条名称覆盖已清理或恢复；测试 BAE 已结束。
 - 仅在测试副本与隔离用户目录注入与测试；正式用户扩展目录只替换 CEP 扩展文件。
   不修改官方 BAE 安装、源码、工程或插件。
 - 本地未签名 CEP 扩展依赖本机 PlayerDebugMode=1；分发到其他电脑或关闭调试

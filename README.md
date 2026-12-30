@@ -39,7 +39,7 @@
 - 只接受比当前版本更高的严格 `x.y.z` 版本，资产名固定为 `BAE-Localizer-<版本>.zip`。
 - 优先验证 GitHub API 返回的 `digest=sha256:...`；没有 digest 时读取同一 Release 的 `SHA256SUMS.txt`。大小或摘要不符直接拒绝。
 - 下载 ZIP 与本项目自带的 `update.ps1` 都会复制到用户数据目录的 `updates/` 暂存；**不执行下载包里的脚本**。
-- 校验通过后，安装器等待所有使用同一 `bae.exe` 的 BAE 实例退出（最长 15 分钟，不强制结束），等待 CEP/助手释放文件，再把旧扩展移入 `updates/backups/`，把新扩展移入原目录。切换失败会回滚；成功后重新启动 BAE。
+- 校验通过后，安装器等待所有使用同一 `bae.exe` 的 BAE 实例退出（最长 15 分钟，不强制结束），等待 CEP/助手释放文件，再把旧扩展移入 `updates/backups/`，把新扩展移入原目录。切换失败会回滚；成功后保留原命令行参数重新启动 BAE（因此会重新打开原来的工程）。
 - 安装器只解压 ZIP 中的 `local.bae.localizer/` 子树，拒绝路径穿越、绝对路径、反斜杠、盘符、ADS、控制字符、保留设备名、重复条目和超限条目，并检查 `ExtensionBundleId`、三个 Extension 版本与 `ExtensionBundleVersion`。
 - GitHub 请求只允许 HTTPS、允许的 GitHub 主机链与最多 5 次重定向，不内嵌 Token。当前更新校验基于 HTTPS、GitHub Release 资产 digest/校验和；没有独立的发布者代码签名。
 

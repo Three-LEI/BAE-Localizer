@@ -147,6 +147,26 @@ try {
   }
   $baePid = [int]$pending.bae_pid
   if ($baePid -le 0) { throw 'Invalid BAE process id.' }
+  $originalArgumentString = ''
+  try {
+    $processInfo = Get-CimInstance Win32_Process -Filter "ProcessId=$baePid" -ErrorAction SilentlyContinue
+    if ($processInfo -and $processInfo.CommandLine) {
+      $originalCommandLine = ([string]$processInfo.CommandLine).TrimStart()
+      if ($originalCommandLine.StartsWith('"')) {
+        $executableEnd = $originalCommandLine.IndexOf('"', 1)
+        if ($executableEnd -gt 0) {
+          $originalArgumentString = $originalCommandLine.Substring($executableEnd + 1).Trim()
+        }
+      } else {
+        $executableEnd = $originalCommandLine.IndexOf(' ')
+        if ($executableEnd -gt 0) {
+          $originalArgumentString = $originalCommandLine.Substring($executableEnd + 1).Trim()
+        }
+      }
+    }
+  } catch {
+    $originalArgumentString = ''
+  }
 
   $mutex = New-Object System.Threading.Mutex($true, 'Local\BAELocalizerUpdate', [ref]$script:CreatedNew)
   $script:Mutex = $mutex
@@ -279,7 +299,11 @@ try {
   $restarted = $false
   $restartMessage = ''
   try {
-    Start-Process -FilePath $baePath -WorkingDirectory (Split-Path -Parent $baePath) | Out-Null
+    if ($originalArgumentString) {
+      Start-Process -FilePath $baePath -ArgumentList $originalArgumentString -WorkingDirectory (Split-Path -Parent $baePath) | Out-Null
+    } else {
+      Start-Process -FilePath $baePath -WorkingDirectory (Split-Path -Parent $baePath) | Out-Null
+    }
     $restarted = $true
     $restartMessage = 'Update installed and BAE restarted.'
   } catch {
