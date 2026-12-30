@@ -17,6 +17,9 @@ user.json
 capture*.json
 capture*.jsonl
 online-dictionaries.json
+update-cache.json
+update-request.json
+update-status.json
 updates/
 
 # Python / editor artifacts

@@ -372,6 +372,26 @@ struct ButtonParamGroup {
     rules: Vec<ButtonRule>,
 }
 
+/// Persistent deletion mask from a schema v3 `user.json`. It is a user-layer
+/// operation applied before that file's ordinary entries, so an explicit
+/// same-key translation in the same file can restore a deleted key.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DeletedEntries {
+    effects: Vec<String>,
+    categories: Vec<String>,
+    parameters: Vec<String>,
+    ambiguous_parameters: Vec<(String, String)>,
+}
+
+impl DeletedEntries {
+    fn is_empty(&self) -> bool {
+        self.effects.is_empty()
+            && self.categories.is_empty()
+            && self.parameters.is_empty()
+            && self.ambiguous_parameters.is_empty()
+    }
+}
+
 impl ButtonParamGroup {
     /// Language-appropriate row label for a synthetic UI entry. In normal
     /// mode `param_label` translates the raw label; an inserted `ParamUi`
@@ -426,6 +446,68 @@ impl Dictionary {
         }
         for (key, value) in other.categories {
             self.categories.entry(key).or_default().merge(value);
+        }
+        self.browser_effect_names.clear();
+        self.button_groups.clear();
+    }
+
+    /// Removes entries named by the user's persistent deletion mask. The
+    /// deletion applies to all underlying layers loaded so far, including the
+    /// legacy identity table. Both prepared caches are invalidated here and
+    /// must be rebuilt after later merges (just like after a normal merge).
+    fn apply_deleted(&mut self, deleted: &DeletedEntries) {
+        if deleted.is_empty() {
+            return;
+        }
+        for match_name in &deleted.effects {
+            self.effects.remove(match_name);
+            self.effect_sources.remove(match_name);
+        }
+        for source in &deleted.categories {
+            self.categories.remove(source);
+        }
+        if !deleted.parameters.is_empty() {
+            let sources: HashSet<&str> = deleted.parameters.iter().map(String::as_str).collect();
+            for source in &deleted.parameters {
+                self.public_parameters.remove(source);
+            }
+            let obsolete: Vec<_> = self
+                .parameters
+                .keys()
+                .filter(|key| sources.contains(key.4.as_str()))
+                .cloned()
+                .collect();
+            for key in obsolete {
+                self.parameters.remove(&key);
+            }
+        }
+        if !deleted.ambiguous_parameters.is_empty() {
+            let ambiguous: HashSet<(&str, &str)> = deleted
+                .ambiguous_parameters
+                .iter()
+                .map(|(plugin, source)| (plugin.as_str(), source.as_str()))
+                .collect();
+            for (plugin, source) in &deleted.ambiguous_parameters {
+                let remove_plugin =
+                    if let Some(sources) = self.ambiguous_parameters.get_mut(plugin) {
+                        sources.remove(source);
+                        sources.is_empty()
+                    } else {
+                        false
+                    };
+                if remove_plugin {
+                    self.ambiguous_parameters.remove(plugin);
+                }
+            }
+            let obsolete: Vec<_> = self
+                .parameters
+                .keys()
+                .filter(|key| ambiguous.contains(&(key.0.as_str(), key.4.as_str())))
+                .cloned()
+                .collect();
+            for key in obsolete {
+                self.parameters.remove(&key);
+            }
         }
         self.browser_effect_names.clear();
         self.button_groups.clear();
@@ -733,6 +815,77 @@ fn parse_ambiguous_parameters(
     Ok(())
 }
 
+fn deletion_string(value: &serde_json::Value) -> Option<String> {
+    let value = value.as_str()?;
+    if value.trim().is_empty() {
+        None
+    } else {
+        // Keys are exact: leading/trailing spaces may be part of a source.
+        Some(value.to_owned())
+    }
+}
+
+fn deletion_string_list(value: Option<&serde_json::Value>) -> Vec<String> {
+    value
+        .and_then(serde_json::Value::as_array)
+        .map(|entries| entries.iter().filter_map(deletion_string).collect())
+        .unwrap_or_default()
+}
+
+/// Reads only the persistent deletion mask from raw `user.json` text.
+/// Parsing is independent from `parse_document`: an absent or malformed mask
+/// must never reject otherwise valid user entries. Non-string/blank members,
+/// malformed ambiguous records, and non-array fields are ignored individually;
+/// a wrong field type skips only that field's deletions. Legacy schema v2 has
+/// no deletion mask.
+fn parse_deleted(text: &str) -> DeletedEntries {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(text) else {
+        return DeletedEntries::default();
+    };
+    let Some(object) = root.as_object() else {
+        return DeletedEntries::default();
+    };
+    if object
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        != Some(3)
+    {
+        return DeletedEntries::default();
+    }
+    let Some(deleted) = object
+        .get("deleted")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return DeletedEntries::default();
+    };
+
+    let mut ambiguous_parameters = Vec::new();
+    if let Some(entries) = deleted
+        .get("ambiguous_parameters")
+        .and_then(serde_json::Value::as_array)
+    {
+        for entry in entries {
+            let Some(entry) = entry.as_object() else {
+                continue;
+            };
+            let Some(plugin) = entry.get("plugin").and_then(deletion_string) else {
+                continue;
+            };
+            let Some(source) = entry.get("source").and_then(deletion_string) else {
+                continue;
+            };
+            ambiguous_parameters.push((plugin, source));
+        }
+    }
+    DeletedEntries {
+        effects: deletion_string_list(deleted.get("effects")),
+        categories: deletion_string_list(deleted.get("categories")),
+        parameters: deletion_string_list(deleted.get("parameters")),
+        ambiguous_parameters,
+    }
+}
+
 fn parse_document(text: &str, label: &str, include_categories: bool) -> Result<Dictionary, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let root: serde_json::Value =
@@ -831,6 +984,22 @@ fn parse_document(text: &str, label: &str, include_categories: bool) -> Result<D
     Ok(dictionary)
 }
 
+/// Applies the deletion mask and then merges the ordinary entries of one
+/// `user.json`. Keeping these two steps together guarantees that the mask is
+/// applied after built-in/legacy layers but before same-file overrides. The
+/// separate `controls.json` layer has no deletion mask and merges normally.
+fn merge_user_document(
+    dictionary: &mut Dictionary,
+    text: &str,
+    label: &str,
+    include_categories: bool,
+) {
+    dictionary.apply_deleted(&parse_deleted(text));
+    if let Ok(document) = parse_document(text, label, include_categories) {
+        dictionary.merge(document);
+    }
+}
+
 /// Must agree with the CEP panel and bridge helper:
 /// portable BAE (BAE_HOME set) -> `<BAE_HOME>/data/BAELocalizer`
 /// otherwise -> `%APPDATA%/BAELocalizer`.
@@ -921,16 +1090,21 @@ fn load_dictionary() -> Dictionary {
         // editor support; `user.json` continues to belong to the unchanged UI.
         // `categories.json` is the user layer of the name dictionary's group
         // branch; it is separate so the current editor cannot overwrite it.
-        for (name, label, with_categories) in [
-            ("categories.json", "user-categories", true),
-            ("user.json", "user", true),
-            ("controls.json", "user-controls", false),
-        ] {
-            if let Ok(text) = std::fs::read_to_string(dir.join(name))
-                && let Ok(document) = parse_document(&text, label, with_categories)
-            {
-                dictionary.merge(document);
-            }
+        if let Ok(text) = std::fs::read_to_string(dir.join("categories.json"))
+            && let Ok(document) = parse_document(&text, "user-categories", true)
+        {
+            dictionary.merge(document);
+        }
+        // The persistent deletion mask belongs only to user.json. It removes
+        // built-in/legacy keys before the same file's ordinary overrides and
+        // the controls.json layer are merged, so those layers can restore it.
+        if let Ok(text) = std::fs::read_to_string(dir.join("user.json")) {
+            merge_user_document(&mut dictionary, &text, "user", true);
+        }
+        if let Ok(text) = std::fs::read_to_string(dir.join("controls.json"))
+            && let Ok(document) = parse_document(&text, "user-controls", false)
+        {
+            dictionary.merge(document);
         }
     }
     dictionary.prepare_button_groups();
@@ -1751,6 +1925,28 @@ mod tests {
         parse_document(text, "test", include_categories).unwrap()
     }
 
+    fn identity(
+        match_name: &str,
+        param_id: u32,
+        role: &str,
+        choice: Option<u32>,
+        source: &str,
+    ) -> (String, u32, String, Option<u32>, String) {
+        (
+            match_name.to_owned(),
+            param_id,
+            role.to_owned(),
+            choice,
+            source.to_owned(),
+        )
+    }
+
+    fn merge_user_for_test(dictionary: &mut Dictionary, text: &str) {
+        merge_user_document(dictionary, text, "test-user", true);
+        dictionary.prepare_button_groups();
+        dictionary.prepare_browser_effect_names();
+    }
+
     #[test]
     fn browser_name_index_keeps_scoped_sources_and_skips_ambiguity() {
         let text = r#"{
@@ -1975,6 +2171,715 @@ mod tests {
                 category: "Vendor Lighting".to_owned(),
                 plugin_id: "vendor.effects".to_owned(),
             })
+        );
+    }
+
+    #[test]
+    fn deleted_mask_removes_builtin_entries_and_rebuilds_caches() {
+        let mut dictionary = parse(
+            r#"{
+                "schema_version": 3,
+                "effects": [
+                    {"match_name":"S_Glow","source":"Glow","zh":"辉光","en":"Glow"},
+                    {"match_name":"S_Keep","source":"Keep","zh":"保留","en":"Keep"}
+                ],
+                "categories": [
+                    {"source":"Cat","zh":"分类","en":"Cat"},
+                    {"source":"KeepCat","zh":"保留分类","en":"Keep Category"}
+                ],
+                "parameters": [
+                    {"source":"Color","zh":"颜色","en":"Color"},
+                    {"source":"Keep","zh":"保留","en":"Keep"}
+                ],
+                "ambiguous_parameters": [
+                    {"plugin":"S_Glow","source":"GlowChoice","zh":"辉光选项","en":"Glow Choice"},
+                    {"plugin":"S_Glow","source":"Solo","zh":"单独选择","en":"Solo Choice"},
+                    {"plugin":"S_Keep","source":"Solo","zh":"保留单独","en":"Keep Solo"},
+                    {"plugin":"Other","source":"GlowChoice","zh":"其他选项","en":"Other Choice"},
+                    {"plugin":"S_Keep","source":"Color","zh":"保留颜色","en":"Keep Color"}
+                ],
+                "parameter_identities": [
+                    {"match_name":"S_Glow","param_id":1,"role":"label","source":"Color","zh":"颜色标签","en":"Color Label"},
+                    {"match_name":"S_Glow","param_id":2,"role":"choice","choice":1,"source":"Color","zh":"颜色选项","en":"Color Choice"},
+                    {"match_name":"S_Glow","param_id":3,"role":"button_caption","source":"Color","zh":"颜色按钮","en":"Color Button"},
+                    {"match_name":"S_Keep","param_id":1,"role":"label","source":"Color","zh":"保留颜色标签","en":"Keep Color Label"},
+                    {"match_name":"S_Glow","param_id":1,"role":"label","source":"Keep","zh":"保留标签","en":"Keep Label"},
+                    {"match_name":"S_Glow","param_id":1,"role":"button_caption","source":"GlowChoice","zh":"辉光按钮","en":"Glow Button"},
+                    {"match_name":"S_Keep","param_id":1,"role":"button_caption","source":"GlowChoice","zh":"保留选项按钮","en":"Keep Choice Button"},
+                    {"match_name":"S_Glow","param_id":2,"role":"label","source":"Solo","zh":"单独标签","en":"Solo Label"},
+                    {"match_name":"S_Keep","param_id":1,"role":"label","source":"Solo","zh":"保留单独标签","en":"Keep Solo Label"}
+                ]
+            }"#,
+            true,
+        );
+        dictionary.prepare_button_groups();
+        dictionary.prepare_browser_effect_names();
+        assert!(dictionary.browser_effect_names.contains_key("Glow"));
+        assert!(dictionary.button_groups.contains_key("S_Glow"));
+
+        let user_text = r#"{
+            "schema_version": 3,
+            "deleted": {
+                "effects": ["S_Glow", "", "S_Glow", "Missing"],
+                "categories": ["Cat"],
+                "parameters": ["Color"],
+                "ambiguous_parameters": [
+                    {"plugin":"S_Glow","source":"GlowChoice"},
+                    {"plugin":"S_Glow","source":"Solo"},
+                    {"plugin":"Absent","source":"Solo"}
+                ]
+            }
+        }"#;
+        merge_user_for_test(&mut dictionary, user_text);
+
+        assert!(!dictionary.effects.contains_key("S_Glow"));
+        assert!(!dictionary.effect_sources.contains_key("S_Glow"));
+        assert_eq!(
+            dictionary.effects.get("S_Keep").unwrap().zh.as_deref(),
+            Some("保留")
+        );
+        assert_eq!(
+            dictionary.effect_sources.get("S_Keep").map(String::as_str),
+            Some("Keep")
+        );
+
+        assert!(!dictionary.categories.contains_key("Cat"));
+        assert_eq!(
+            dictionary.categories.get("KeepCat").unwrap().zh.as_deref(),
+            Some("保留分类")
+        );
+
+        assert!(!dictionary.public_parameters.contains_key("Color"));
+        assert_eq!(
+            dictionary
+                .public_parameters
+                .get("Keep")
+                .unwrap()
+                .zh
+                .as_deref(),
+            Some("保留")
+        );
+
+        assert!(!dictionary.ambiguous_parameters.contains_key("S_Glow"));
+        assert!(!dictionary.ambiguous_parameters.contains_key("Absent"));
+        assert_eq!(
+            dictionary
+                .ambiguous_parameters
+                .get("Other")
+                .unwrap()
+                .get("GlowChoice")
+                .unwrap()
+                .zh
+                .as_deref(),
+            Some("其他选项")
+        );
+        assert_eq!(
+            dictionary
+                .ambiguous_parameters
+                .get("S_Keep")
+                .unwrap()
+                .get("Solo")
+                .unwrap()
+                .zh
+                .as_deref(),
+            Some("保留单独")
+        );
+
+        assert_eq!(
+            dictionary.parameter_text("S_Glow", "Color", LANGUAGE_ZH),
+            None
+        );
+        assert_eq!(
+            dictionary.parameter_text("S_Glow", "GlowChoice", LANGUAGE_ZH),
+            None
+        );
+        assert_eq!(
+            dictionary.parameter_text("S_Glow", "Solo", LANGUAGE_ZH),
+            None
+        );
+        assert_eq!(
+            dictionary.parameter_text("NoAmbiguity", "Color", LANGUAGE_ZH),
+            None
+        );
+        assert_eq!(
+            dictionary.parameter_text("Other", "GlowChoice", LANGUAGE_ZH),
+            Some("其他选项")
+        );
+        assert_eq!(
+            dictionary.parameter_text("S_Keep", "Solo", LANGUAGE_ZH),
+            Some("保留单独")
+        );
+        assert_eq!(
+            dictionary.parameter_text("NoAmbiguity", "Keep", LANGUAGE_ZH),
+            Some("保留")
+        );
+
+        // Public deletion clears every legacy identity role with that source,
+        // regardless of effect. Ambiguous deletion is scoped to its plugin.
+        assert!(!dictionary.parameters.keys().any(|key| key.4 == "Color"));
+        assert!(
+            !dictionary
+                .parameters
+                .keys()
+                .any(|key| key.0 == "S_Glow" && key.4 == "GlowChoice")
+        );
+        assert!(
+            !dictionary
+                .parameters
+                .keys()
+                .any(|key| key.0 == "S_Glow" && key.4 == "Solo")
+        );
+        assert!(dictionary.parameters.contains_key(&identity(
+            "S_Keep",
+            1,
+            "button_caption",
+            None,
+            "GlowChoice"
+        )));
+        assert!(dictionary.parameters.contains_key(&identity(
+            "S_Keep", 1, "label", None, "Solo"
+        )));
+        assert!(dictionary.parameters.contains_key(&identity(
+            "S_Glow", 1, "label", None, "Keep"
+        )));
+
+        // Caches prepared before the deletion must be rebuilt from post-mask
+        // data; stale Glow/S_Glow entries cannot survive.
+        assert!(!dictionary.browser_effect_names.contains_key("Glow"));
+        assert!(dictionary.browser_effect_names.contains_key("Keep"));
+        assert!(!dictionary.button_groups.contains_key("S_Glow"));
+        let keep_groups = dictionary.button_groups.get("S_Keep").unwrap();
+        let group = keep_groups
+            .iter()
+            .find(|group| group.param_id == 1)
+            .unwrap();
+        assert_eq!(group.label_source.as_deref(), Some("Solo"));
+        assert_eq!(
+            group
+                .label_text
+                .as_ref()
+                .and_then(|text| text.zh.as_deref()),
+            Some("保留单独标签")
+        );
+        assert!(
+            group
+                .rules
+                .iter()
+                .any(|rule| rule.source == "GlowChoice")
+        );
+    }
+
+    #[test]
+    fn user_overrides_after_mask_restore_deleted_entries() {
+        let mut dictionary = parse(
+            r#"{
+                "schema_version": 3,
+                "effects": [
+                    {"match_name":"S_Glow","source":"Glow","zh":"内置辉光","en":"Builtin Glow"}
+                ],
+                "categories": [
+                    {"source":"Cat","zh":"内置分类","en":"Builtin Cat"}
+                ],
+                "parameters": [
+                    {"source":"Color","zh":"内置颜色","en":"Builtin Color"}
+                ],
+                "ambiguous_parameters": [
+                    {"plugin":"S_Glow","source":"GlowChoice","zh":"内置选项","en":"Builtin Choice"}
+                ],
+                "parameter_identities": [
+                    {"match_name":"S_Glow","param_id":1,"role":"label","source":"Color","zh":"内置颜色标签","en":"Builtin Color Label"},
+                    {"match_name":"S_Glow","param_id":1,"role":"button_caption","source":"GlowChoice","zh":"内置按钮","en":"Builtin Button"}
+                ]
+            }"#,
+            true,
+        );
+        let user_text = r#"{
+            "schema_version": 3,
+            "deleted": {
+                "effects": ["S_Glow"],
+                "categories": ["Cat"],
+                "parameters": ["Color"],
+                "ambiguous_parameters": [
+                    {"plugin":"S_Glow","source":"GlowChoice"}
+                ]
+            },
+            "effects": [
+                {"match_name":"S_Glow","source":"Glow","zh":"用户辉光","en":"User Glow"}
+            ],
+            "categories": [
+                {"source":"Cat","zh":"用户分类","en":"User Cat"}
+            ],
+            "parameters": [
+                {"source":"Color","zh":"用户颜色","en":"User Color"}
+            ],
+            "ambiguous_parameters": [
+                {"plugin":"S_Glow","source":"GlowChoice","zh":"用户选项","en":"User Choice"}
+            ],
+            "parameter_identities": [
+                {"match_name":"S_Glow","param_id":1,"role":"label","source":"Color","zh":"用户颜色标签","en":"User Color Label"},
+                {"match_name":"S_Glow","param_id":1,"role":"button_caption","source":"GlowChoice","zh":"用户按钮","en":"User Button"}
+            ]
+        }"#;
+        merge_user_for_test(&mut dictionary, user_text);
+
+        let effect = dictionary.effects.get("S_Glow").unwrap();
+        assert_eq!(effect.zh.as_deref(), Some("用户辉光"));
+        assert_eq!(effect.en.as_deref(), Some("User Glow"));
+        assert_eq!(
+            dictionary.effect_sources.get("S_Glow").map(String::as_str),
+            Some("Glow")
+        );
+        let category = dictionary.categories.get("Cat").unwrap();
+        assert_eq!(category.zh.as_deref(), Some("用户分类"));
+        assert_eq!(category.en.as_deref(), Some("User Cat"));
+        let public = dictionary.public_parameters.get("Color").unwrap();
+        assert_eq!(public.zh.as_deref(), Some("用户颜色"));
+        assert_eq!(public.en.as_deref(), Some("User Color"));
+        let ambiguous = dictionary
+            .ambiguous_parameters
+            .get("S_Glow")
+            .unwrap()
+            .get("GlowChoice")
+            .unwrap();
+        assert_eq!(ambiguous.zh.as_deref(), Some("用户选项"));
+        assert_eq!(ambiguous.en.as_deref(), Some("User Choice"));
+
+        assert_eq!(
+            dictionary.parameter_text("S_Glow", "Color", LANGUAGE_ZH),
+            Some("用户颜色")
+        );
+        assert_eq!(
+            dictionary.parameter_text("S_Glow", "Color", LANGUAGE_EN),
+            Some("User Color")
+        );
+        assert_eq!(
+            dictionary.parameter_text("S_Glow", "GlowChoice", LANGUAGE_ZH),
+            Some("用户选项")
+        );
+        assert_eq!(
+            dictionary.parameter_text("S_Glow", "GlowChoice", LANGUAGE_EN),
+            Some("User Choice")
+        );
+
+        let label = dictionary
+            .parameters
+            .get(&identity("S_Glow", 1, "label", None, "Color"))
+            .unwrap();
+        assert_eq!(label.zh.as_deref(), Some("用户颜色标签"));
+        assert_eq!(label.en.as_deref(), Some("User Color Label"));
+        let button = dictionary
+            .parameters
+            .get(&identity("S_Glow", 1, "button_caption", None, "GlowChoice"))
+            .unwrap();
+        assert_eq!(button.zh.as_deref(), Some("用户按钮"));
+        assert_eq!(button.en.as_deref(), Some("User Button"));
+
+        let browser = dictionary.browser_effect_names.get("Glow").unwrap();
+        assert_eq!(browser.zh.as_deref(), Some("用户辉光"));
+        assert_eq!(browser.en.as_deref(), Some("User Glow"));
+        let groups = dictionary.button_groups.get("S_Glow").unwrap();
+        let group = groups
+            .iter()
+            .find(|group| group.param_id == 1)
+            .unwrap();
+        assert_eq!(group.label_source.as_deref(), Some("Color"));
+        assert_eq!(
+            group
+                .label_text
+                .as_ref()
+                .and_then(|text| text.zh.as_deref()),
+            Some("用户颜色标签")
+        );
+        let rule = group
+            .rules
+            .iter()
+            .find(|rule| rule.source == "GlowChoice")
+            .unwrap();
+        assert_eq!(rule.text.zh.as_deref(), Some("用户按钮"));
+        assert_eq!(rule.text.en.as_deref(), Some("User Button"));
+    }
+
+    #[test]
+    fn ordinary_user_layer_without_deleted_still_merges() {
+        let mut dictionary = parse(
+            r#"{
+                "schema_version": 3,
+                "effects": [
+                    {"match_name":"S_Glow","source":"Glow","zh":"内置辉光","en":"Builtin Glow"}
+                ],
+                "categories": [
+                    {"source":"Cat","zh":"内置分类","en":"Builtin Cat"}
+                ],
+                "parameters": [
+                    {"source":"Color","zh":"内置颜色","en":"Builtin Color"},
+                    {"source":"Keep","zh":"保留","en":"Keep"}
+                ],
+                "ambiguous_parameters": [
+                    {"plugin":"S_Glow","source":"Shared","zh":"内置共享","en":"Builtin Shared"},
+                    {"plugin":"Other","source":"Shared","zh":"其他共享","en":"Other Shared"}
+                ],
+                "parameter_identities": [
+                    {"match_name":"S_Glow","param_id":1,"role":"label","source":"Shared","zh":"内置共享标签","en":"Builtin Shared Label"}
+                ]
+            }"#,
+            true,
+        );
+        let user_text = r#"{
+            "schema_version": 3,
+            "effects": [
+                {"match_name":"S_Glow","source":"Glow","zh":"用户辉光","en":"User Glow"}
+            ],
+            "categories": [
+                {"source":"Cat","zh":"用户分类","en":"User Category"}
+            ],
+            "parameters": [
+                {"source":"Color","zh":"用户颜色","en":"User Color"}
+            ],
+            "ambiguous_parameters": [
+                {"plugin":"S_Glow","source":"Shared","zh":"用户共享","en":"User Shared"}
+            ]
+        }"#;
+        assert!(parse_deleted(user_text).is_empty());
+        merge_user_for_test(&mut dictionary, user_text);
+
+        assert_eq!(
+            dictionary.effects.get("S_Glow").unwrap().zh.as_deref(),
+            Some("用户辉光")
+        );
+        assert_eq!(
+            dictionary.categories.get("Cat").unwrap().zh.as_deref(),
+            Some("用户分类")
+        );
+        assert_eq!(
+            dictionary.public_parameters.get("Color").unwrap().zh.as_deref(),
+            Some("用户颜色")
+        );
+        assert_eq!(
+            dictionary.public_parameters.get("Keep").unwrap().zh.as_deref(),
+            Some("保留")
+        );
+        assert_eq!(
+            dictionary.parameter_text("S_Glow", "Shared", LANGUAGE_ZH),
+            Some("用户共享")
+        );
+        assert_eq!(
+            dictionary.parameter_text("Other", "Shared", LANGUAGE_ZH),
+            Some("其他共享")
+        );
+        assert_eq!(
+            dictionary.parameter_text("NoPlugin", "Color", LANGUAGE_ZH),
+            Some("用户颜色")
+        );
+        assert_eq!(
+            dictionary.parameter_text("NoPlugin", "Keep", LANGUAGE_ZH),
+            Some("保留")
+        );
+        assert_eq!(
+            dictionary
+                .parameters
+                .get(&identity("S_Glow", 1, "label", None, "Shared"))
+                .unwrap()
+                .zh
+                .as_deref(),
+            Some("内置共享标签")
+        );
+        assert_eq!(
+            dictionary
+                .browser_effect_names
+                .get("Glow")
+                .unwrap()
+                .zh
+                .as_deref(),
+            Some("用户辉光")
+        );
+    }
+
+    #[test]
+    fn targeted_deletion_leaves_other_plugins_and_sources() {
+        let mut dictionary = parse(
+            r#"{
+                "schema_version": 3,
+                "effects": [
+                    {"match_name":"S_Glow","source":"Glow","zh":"辉光","en":"Glow"}
+                ],
+                "categories": [
+                    {"source":"Cat","zh":"分类","en":"Cat"}
+                ],
+                "parameters": [
+                    {"source":"Color","zh":"公共颜色","en":"Public Color"},
+                    {"source":"Keep","zh":"保留公共","en":"Public Keep"}
+                ],
+                "ambiguous_parameters": [
+                    {"plugin":"S_Glow","source":"Shared","zh":"辉光共享","en":"Glow Shared"},
+                    {"plugin":"S_Glow","source":"KeepTerm","zh":"保留术语","en":"Keep Term"},
+                    {"plugin":"Other","source":"Shared","zh":"其他共享","en":"Other Shared"},
+                    {"plugin":"Other","source":"Color","zh":"其他颜色","en":"Other Color"}
+                ],
+                "parameter_identities": [
+                    {"match_name":"S_Glow","param_id":1,"role":"label","source":"Color","zh":"辉光颜色标签","en":"Glow Color Label"},
+                    {"match_name":"Other","param_id":1,"role":"label","source":"Color","zh":"其他颜色标签","en":"Other Color Label"},
+                    {"match_name":"S_Glow","param_id":1,"role":"label","source":"Shared","zh":"辉光共享标签","en":"Glow Shared Label"},
+                    {"match_name":"S_Glow","param_id":2,"role":"button_caption","source":"Shared","zh":"辉光共享按钮","en":"Glow Shared Button"},
+                    {"match_name":"Other","param_id":1,"role":"label","source":"Shared","zh":"其他共享标签","en":"Other Shared Label"},
+                    {"match_name":"S_Glow","param_id":1,"role":"label","source":"KeepTerm","zh":"辉光保留标签","en":"Glow Keep Label"},
+                    {"match_name":"S_Glow","param_id":1,"role":"button_caption","source":"KeepTerm","zh":"辉光保留按钮","en":"Glow Keep Button"}
+                ]
+            }"#,
+            true,
+        );
+        dictionary.prepare_button_groups();
+        dictionary.prepare_browser_effect_names();
+        assert!(
+            dictionary
+                .button_groups
+                .get("S_Glow")
+                .unwrap()
+                .iter()
+                .any(|group| group.param_id == 2)
+        );
+
+        let user_text = r#"{
+            "schema_version": 3,
+            "deleted": {
+                "parameters": ["Color"],
+                "ambiguous_parameters": [
+                    {"plugin":"S_Glow","source":"Shared"}
+                ]
+            }
+        }"#;
+        merge_user_for_test(&mut dictionary, user_text);
+
+        assert!(dictionary.effects.contains_key("S_Glow"));
+        assert!(dictionary.categories.contains_key("Cat"));
+        assert!(!dictionary.public_parameters.contains_key("Color"));
+        assert!(dictionary.public_parameters.contains_key("Keep"));
+        assert_eq!(
+            dictionary.parameter_text("NoPlugin", "Color", LANGUAGE_ZH),
+            None
+        );
+        assert_eq!(
+            dictionary.parameter_text("NoPlugin", "Keep", LANGUAGE_ZH),
+            Some("保留公共")
+        );
+
+        let glow = dictionary.ambiguous_parameters.get("S_Glow").unwrap();
+        assert!(!glow.contains_key("Shared"));
+        assert_eq!(
+            glow.get("KeepTerm").unwrap().zh.as_deref(),
+            Some("保留术语")
+        );
+        let other = dictionary.ambiguous_parameters.get("Other").unwrap();
+        assert_eq!(other.get("Shared").unwrap().zh.as_deref(), Some("其他共享"));
+        assert_eq!(other.get("Color").unwrap().zh.as_deref(), Some("其他颜色"));
+        assert_eq!(
+            dictionary.parameter_text("S_Glow", "Shared", LANGUAGE_ZH),
+            None
+        );
+        assert_eq!(
+            dictionary.parameter_text("Other", "Shared", LANGUAGE_ZH),
+            Some("其他共享")
+        );
+        assert_eq!(
+            dictionary.parameter_text("S_Glow", "KeepTerm", LANGUAGE_ZH),
+            Some("保留术语")
+        );
+
+        assert!(!dictionary.parameters.keys().any(|key| key.4 == "Color"));
+        assert!(
+            !dictionary
+                .parameters
+                .keys()
+                .any(|key| key.0 == "S_Glow" && key.4 == "Shared")
+        );
+        assert!(dictionary.parameters.contains_key(&identity(
+            "Other", 1, "label", None, "Shared"
+        )));
+        assert!(dictionary.parameters.contains_key(&identity(
+            "S_Glow", 1, "label", None, "KeepTerm"
+        )));
+        assert!(dictionary.parameters.contains_key(&identity(
+            "S_Glow",
+            1,
+            "button_caption",
+            None,
+            "KeepTerm"
+        )));
+
+        assert!(dictionary.browser_effect_names.contains_key("Glow"));
+        let groups = dictionary.button_groups.get("S_Glow").unwrap();
+        assert!(groups.iter().all(|group| group.param_id != 2));
+        let group = groups
+            .iter()
+            .find(|group| group.param_id == 1)
+            .unwrap();
+        assert_eq!(group.label_source.as_deref(), Some("KeepTerm"));
+        assert!(group.rules.iter().any(|rule| rule.source == "KeepTerm"));
+        assert!(group.rules.iter().all(|rule| rule.source != "Shared"));
+    }
+
+    #[test]
+    fn malformed_deleted_does_not_drop_user_or_builtin_entries() {
+        assert!(
+            parse_deleted(r#"{"schema_version":3,"deleted":null}"#).is_empty()
+        );
+        assert!(
+            parse_deleted(r#"{"schema_version":3,"deleted":[]}"#).is_empty()
+        );
+        assert!(parse_deleted(r#"{"schema_version":3,"deleted":{}}"#).is_empty());
+        assert!(
+            parse_deleted(
+                r#"{"schema_version":3,"deleted":{
+                    "effects":"S_Glow","categories":7,
+                    "parameters":{},"ambiguous_parameters":"bad"
+                }}"#
+            )
+            .is_empty()
+        );
+        assert!(
+            parse_deleted(r#"{"schema_version":2,"deleted":{"effects":["S_Glow"]}}"#)
+                .is_empty()
+        );
+        assert!(parse_deleted("not json").is_empty());
+
+        let filtered = parse_deleted(
+            r#"{
+                "schema_version": 3,
+                "deleted": {
+                    "effects": ["", "  ", null, 7, "S_Glow", " S_Glow "],
+                    "categories": ["Cat", false],
+                    "parameters": [{"source":"Color"}, "Color"],
+                    "ambiguous_parameters": [
+                        null, 3, {}, {"plugin":"S_Glow"}, {"source":"Shared"},
+                        {"plugin":"","source":"Shared"},
+                        {"plugin":"S_Glow","source":42},
+                        {"plugin":"Other","source":"Shared"}
+                    ]
+                }
+            }"#,
+        );
+        assert_eq!(filtered.effects, vec!["S_Glow", " S_Glow "]);
+        assert_eq!(filtered.categories, vec!["Cat"]);
+        assert_eq!(filtered.parameters, vec!["Color"]);
+        assert_eq!(
+            filtered.ambiguous_parameters,
+            vec![("Other".to_owned(), "Shared".to_owned())]
+        );
+
+        let mut dictionary = parse(
+            r#"{
+                "schema_version": 3,
+                "effects": [
+                    {"match_name":"S_Glow","source":"Glow","zh":"内置效果","en":"Builtin Effect"}
+                ],
+                "categories": [
+                    {"source":"Cat","zh":"内置分类","en":"Builtin Cat"}
+                ],
+                "parameters": [
+                    {"source":"Color","zh":"内置颜色","en":"Builtin Color"}
+                ],
+                "ambiguous_parameters": [
+                    {"plugin":"S_Glow","source":"Shared","zh":"内置共享","en":"Builtin Shared"}
+                ],
+                "parameter_identities": [
+                    {"match_name":"S_Glow","param_id":1,"role":"label","source":"Color","zh":"内置颜色标签","en":"Builtin Color Label"}
+                ]
+            }"#,
+            true,
+        );
+        dictionary.prepare_button_groups();
+        dictionary.prepare_browser_effect_names();
+        let user_text = r#"{
+            "schema_version": 3,
+            "deleted": {
+                "effects": "S_Glow",
+                "categories": {},
+                "parameters": 7,
+                "ambiguous_parameters": "S_Glow"
+            },
+            "effects": [
+                {"match_name":"UserEffect","source":"UserEffect","zh":"用户效果","en":"User Effect"}
+            ],
+            "categories": [
+                {"source":"UserCat","zh":"用户分类","en":"User Category"}
+            ],
+            "parameters": [
+                {"source":"UserColor","zh":"用户颜色","en":"User Color"}
+            ],
+            "ambiguous_parameters": [
+                {"plugin":"UserPlugin","source":"UserTerm","zh":"用户歧义","en":"User Term"}
+            ]
+        }"#;
+        assert!(parse_deleted(user_text).is_empty());
+        merge_user_for_test(&mut dictionary, user_text);
+
+        assert_eq!(
+            dictionary.effects.get("S_Glow").unwrap().zh.as_deref(),
+            Some("内置效果")
+        );
+        assert_eq!(
+            dictionary.effects.get("UserEffect").unwrap().zh.as_deref(),
+            Some("用户效果")
+        );
+        assert_eq!(
+            dictionary.effect_sources.get("S_Glow").map(String::as_str),
+            Some("Glow")
+        );
+        assert!(dictionary.categories.contains_key("Cat"));
+        assert_eq!(
+            dictionary.categories.get("UserCat").unwrap().zh.as_deref(),
+            Some("用户分类")
+        );
+        assert_eq!(
+            dictionary.public_parameters.get("Color").unwrap().zh.as_deref(),
+            Some("内置颜色")
+        );
+        assert_eq!(
+            dictionary
+                .public_parameters
+                .get("UserColor")
+                .unwrap()
+                .zh
+                .as_deref(),
+            Some("用户颜色")
+        );
+        assert_eq!(
+            dictionary.parameter_text("S_Glow", "Shared", LANGUAGE_ZH),
+            Some("内置共享")
+        );
+        assert_eq!(
+            dictionary.parameter_text("UserPlugin", "UserTerm", LANGUAGE_ZH),
+            Some("用户歧义")
+        );
+        assert_eq!(
+            dictionary.parameter_text("NoPlugin", "Color", LANGUAGE_ZH),
+            Some("内置颜色")
+        );
+        assert_eq!(
+            dictionary
+                .parameters
+                .get(&identity("S_Glow", 1, "label", None, "Color"))
+                .unwrap()
+                .zh
+                .as_deref(),
+            Some("内置颜色标签")
+        );
+        assert_eq!(
+            dictionary
+                .browser_effect_names
+                .get("Glow")
+                .unwrap()
+                .zh
+                .as_deref(),
+            Some("内置效果")
+        );
+        assert_eq!(
+            dictionary
+                .browser_effect_names
+                .get("UserEffect")
+                .unwrap()
+                .zh
+                .as_deref(),
+            Some("用户效果")
         );
     }
 }

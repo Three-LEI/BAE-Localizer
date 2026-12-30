@@ -14,9 +14,12 @@ jobs:
           node-version: 20
       - name: Editor core tests
         run: node prototype/tools/test_editor_core.js
+      - name: Network manifest tests
+        run: node prototype/tools/test_network.js
       - name: JavaScript syntax checks
         run: |
           node --check prototype/cep-panel/editor.js
           node --check prototype/cep-panel/editor-core.js
           node --check prototype/cep-panel/panel.js
+          node --check prototype/cep-panel/network.js
           node --check prototype/cep-panel/shortcuts.js

@@ -7,16 +7,18 @@
 
 ## 主要功能
 
-- **主面板**：参数开关、名称开关、词典编辑器、自定义快捷键、GitHub 图标与版本号。开关即时生效，状态保存在用户配置目录。
+- **主面板**：参数开关、名称开关、词典编辑器、自定义快捷键、GitHub 图标与版本号。仅在发现新版本时，右侧显示带下载箭头 SVG 的“更新”按钮；平时隐藏。开关即时生效，状态保存在用户配置目录。
 - **三层词典**：效果/分组名称、公共参数（含按钮标题与下拉项）、按插件/效果限定的歧义参数。Hook 运行时先查歧义层，再查公共层和内置层。
 - **词典编辑器**：名称 / 参数 / 歧义字典的虚拟表格、搜索、筛选、表格与多行文本编辑、JSON/文本导入导出。名称最多按 match_name 与分组 key 唯一确定。
 - **全量自动捕获**：从 BAE 的 AEX 扫描缓存提取全部已扫描插件的名称、参数、下拉项和按钮；实时捕获补充 BAE 实际展示的新词条。支持整行勾选、批量接口翻译、删除/恢复。
-- **只显示已有译文**：自动捕获页未勾选时只列待翻译候选；勾选后只列已有词典译文的候选，已译行只读。
+- **三字典去重捕获**：自动捕获按名称、公共参数、歧义三个字典统一去重；任一字典已有中文译文的原文/效果身份都归入“仅显示已有译文”，不再出现在默认未翻译列表。
+- **内置词条也可删除**：字典页可删除任意条目；内置词条写入 user.json 的本地删除遮罩，不改内置文件，保存并重载 Hook 后生效；工具栏“恢复已删除内置”可恢复。
+- **居中倒计时提示**：临时提示统一显示在页面中心，5 秒自动关闭，带剩余秒数、进度条和“确认”按钮；错误提示使用红色样式，不再显示绿色内联提示。
+- **精简关于页**：仅保留版本、四类词典数据、项目/BAE 仓库链接与更新操作；不再显示翻译词库仓库按钮、插件/主题统计和冗长说明。
 - **批量翻译保留勾选**：翻译成功后勾选不丢失，可直接继续“加入名称 / 加入公共 / 加入歧义”或“添加到歧义字典 / 加入公共字典”。
 - **免费接口批量提速**：Edge、Google 官方默认端点、Yandex 与 DeepL 按原生批量能力合并请求，同时保留服务级串行队列、最小间隔、退避重试；批量响应长度/顺序/非空校验失败时回退逐条。
-- **在线词典**：名称/参数页可分别从 [BCCandSapphireTranslation](https://github.com/Three-LEI/BCCandSapphireTranslation) 下载 `ZyName.json` 和 `Replace_Map.json`，解析后并入用户词典；原始 JSON 仍以该仓库为准。
-- **应用更新**：“关于”页检查 GitHub Releases，核对资产大小与 SHA-256（GitHub API digest 或 `SHA256SUMS.txt`），验证 ZIP 清单后启动独立安装器；等待 BAE 完全退出，备份旧扩展、替换并重新启动 BAE。
-- **GitHub 代理**：支持手动 HTTP/HTTPS 代理、代理环境变量与 Windows 静态系统代理，设置保存在用户数据目录的 `github.json`。
+- **在线词典**：名称/参数页可分别从 [BCCandSapphireTranslation](https://github.com/Three-LEI/BCCandSapphireTranslation) 下载 `ZyName.json` 和 `Replace_Map.json`，直连超时后自动改用 gh-proxy.com、ghproxy.net 或 jsDelivr，解析后并入用户词典；原始 JSON 仍以该仓库为准。
+- **应用更新**：外部主面板自动检查更新清单，只有发现新版本才显示“更新”按钮并打开编辑器“关于”页；下载优先直连 GitHub Release，失败后使用公共镜像，核对资产大小与 SHA-256 后启动独立安装器；等待 BAE 完全退出，备份旧扩展、替换并重新启动 BAE。没有 GitHub 代理输入框，也不需要保存网络设置。
 
 ## 安装
 
@@ -33,27 +35,29 @@
 
 ## 自动更新
 
-自动更新完全由“关于”页发起：
+更新提示位于外部 CEP 主面板，编辑器“关于”页保留手动检查和下载安装：
 
-- 编辑器启动时最多每 24 小时检查一次最新稳定 Release；可以手动检查或关闭自动检查。
+- 主面板启动后检查仓库 main 分支的 `update.json`；成功检查后 24 小时内不重复，失败后 1 小时再试。只有清单版本高于当前版本时才显示“更新”按钮，点击后写入请求并打开或聚焦编辑器“关于”页。
 - 只接受比当前版本更高的严格 `x.y.z` 版本，资产名固定为 `BAE-Localizer-<版本>.zip`。
-- 优先验证 GitHub API 返回的 `digest=sha256:...`；没有 digest 时读取同一 Release 的 `SHA256SUMS.txt`。大小或摘要不符直接拒绝。
+- 更新清单按 GitHub Raw 直连、gh-proxy.com、ghproxy.net、jsDelivr 顺序获取；清单提供版本、标签、资产名、大小、SHA-256 和说明。更新包按 GitHub Release 直连、gh-proxy.com、ghproxy.net 顺序下载；大小或 SHA-256 不符直接拒绝。
 - 下载 ZIP 与本项目自带的 `update.ps1` 都会复制到用户数据目录的 `updates/` 暂存；**不执行下载包里的脚本**。
 - 校验通过后，安装器等待所有使用同一 `bae.exe` 的 BAE 实例退出（最长 15 分钟，不强制结束），等待 CEP/助手释放文件，再把旧扩展移入 `updates/backups/`，把新扩展移入原目录。切换失败会回滚；成功后保留原命令行参数重新启动 BAE（因此会重新打开原来的工程）。
 - 安装器只解压 ZIP 中的 `local.bae.localizer/` 子树，拒绝路径穿越、绝对路径、反斜杠、盘符、ADS、控制字符、保留设备名、重复条目和超限条目，并检查 `ExtensionBundleId`、三个 Extension 版本与 `ExtensionBundleVersion`。
-- GitHub 请求只允许 HTTPS、允许的 GitHub 主机链与最多 5 次重定向，不内嵌 Token。当前更新校验基于 HTTPS、GitHub Release 资产 digest/校验和；没有独立的发布者代码签名。
+- 下载请求只允许 HTTPS、固定的 GitHub/镜像主机链与最多 5 次重定向，不内嵌 Token。当前更新校验基于 HTTPS 与清单/资产 SHA-256；没有独立的发布者代码签名。
 
 发布新版本时，需要创建 GitHub Release，并上传：
 
 - `BAE-Localizer-<版本>.zip`（由 `package_cep.py` 生成）
 - `SHA256SUMS.txt`（文本格式 `<64位小写sha256>  BAE-Localizer-<版本>.zip`）
+- 将同一 ZIP 的版本、大小与 SHA-256 写入 main 分支根目录的 `update.json`，供主面板检查。
 
-## 在线词典与 GitHub 代理
+## 在线词典与下载线路
 
 - 项目随包内置的名称/参数词库由最新的 `ZyName.json` 和 `Replace_Map.json` 生成：名称 1,439 条、参数 14,943 条非恒等词条全部纳入，另保留从 BAE AEX 缓存汇总的身份词条与上下文控件映射。内置词库嵌入在 Hook DLL 中，随版本发布更新。
 - 在名称字典或参数字典页点击“下载在线……字典”时，从词库仓库的 `main` 分支下载并解析；名称键匹配为名称/分组，参数键写入公共参数层。若会覆盖已有译文，或同时会保存其他未保存草稿，会先确认。
-- 下载记录在 `online-dictionaries.json`（来源 URL、SHA-256、时间、条数、新增/更新/未变化数量）。
-- 代理在“关于”页设置。留空时依次尝试 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` 和 Windows 静态 `ProxyServer`（`ProxyEnable=1`）。当前只支持 `http://` / `https://` 代理，可带 Basic 认证；不解析 PAC，`socks5://` 也不被本项目 Node 客户端支持。
+- 下载记录在 `online-dictionaries.json`（来源 URL、实际使用线路、SHA-256、时间、条数、新增/更新/未变化数量）。
+- 在线字典按 GitHub Raw 直连、gh-proxy.com、ghproxy.net、jsDelivr 顺序下载；直连超时或失败后自动切换，全部失败时给出各线路的错误。下载不会悄悄恢复已被用户明确删除的内置词条。
+- 0.0.16 已移除 GitHub 代理输入、自动检查开关和 `github.json`。普通用户不需要理解或填写代理地址。
 
 ## 翻译接口
 
@@ -75,9 +79,10 @@
 
 ## 自动捕获筛选
 
-- “仅显示已有译文”未勾选：只显示当前名称/公共/歧义/内置层都还没有译文的候选。
+- “仅显示已有译文”未勾选：只显示当前名称/公共/歧义字典都还没有译文的候选；检查会按原文与效果身份跨越三个字典去重，而不只查同层同身份。
 - 勾选：只显示词典中已有译文的条目，已译行只读；要修改译文请到对应字典页。
 - 批量“接口翻译所选”只处理勾选、未翻译且译文草稿为空的捕获条目；成功后保留勾选；不会覆盖已有词典译文。
+- 被用户删除的内置词条不再算已有译文；要让它继续隐藏，可保持删除遮罩，或为它写入新的用户译文/恢复内置。
 
 ## 从源码构建
 
@@ -103,26 +108,28 @@ Copy-Item _cargo-target\helper\release\bae-localizer-bridge.exe prototype\cep-pa
 
 # 3. 测试与打包
 node prototype\tools\test_editor_core.js
-python prototype\tools\package_cep.py --version 0.0.15
+node prototype\tools\test_network.js
+python prototype\tools\package_cep.py --version 0.0.16
 ```
 
 - `prototype/cep-panel/bin/` 的二进制是构建产物，不提交到 Git；安装包由打包脚本生成到 `dist/`。
 - 仓库保留 `prototype/dictionary-sources/` 与已生成的 `prototype/cep-panel/dictionary/builtin*.json`。如要重新生成词库：`python prototype\tools\build_dictionary.py`（需要本机 BAE 的 `aex-plugins.json` AEX 缓存，可用 `--cache`、`--reference`、`--catalog` 指定）。
 - 主题调色板由 `python prototype\tools\build_theme.py --skins <BAE>/assets/skins` 生成；仓库已包含生成的 `bae-skins.js`。
-- `package_cep.py` 生成 19 个扩展文件、25 个交付文件/ ZIP 条目，并校验 ZIP CRC。扩展文件数变化时需要同步调整该脚本中的校验值。
+- `package_cep.py` 生成 20 个扩展文件、26 个交付文件/ ZIP 条目，并校验 ZIP CRC。扩展文件数变化时需要同步调整该脚本中的校验值。
 - 发布时不要提交 `dist/`、`_cargo-target/`、`BetterEffects-v0.2.7/` 或任何本地用户词典/API 配置。
 
 ## 目录
 
 ```text
+update.json                  当前发布版本、资产大小与 SHA-256 的更新清单
 prototype/
-  cep-panel/                 CEP 扩展源码（panel/editor/shortcuts/update.ps1/dictionary）
+  cep-panel/                 CEP 扩展源码（panel/editor/shortcuts/network/update.ps1/dictionary）
   bridge-helper/             本地助手（apply / hotkeys / readonly plugin-index）
   label-hook/                运行时 Hook（Rust + 内置 MinHook 源码）
   dictionary-sources/         在线名称/参数字典的构建输入快照
   examples/user.example.json  用户词典示例
   packaging/使用说明.txt      随包使用说明
-  tools/                      测试、词库/主题生成与打包脚本
+  tools/                      测试（核心、网络）、词库/主题生成与打包脚本
 ```
 
 ## 许可证与声明

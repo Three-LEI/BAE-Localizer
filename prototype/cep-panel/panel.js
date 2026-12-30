@@ -7,8 +7,14 @@
   const btnEditor = document.getElementById("btn-editor");
   const btnShortcuts = document.getElementById("btn-shortcuts");
   const btnGithub = document.getElementById("btn-github");
+  const btnUpdate = document.getElementById("btn-update");
   const versionLabel = document.getElementById("cep-version");
+  const Net = window.BaeGithubNet || null;
   const PROJECT_URL = "https://github.com/Three-LEI/BAE-Localizer";
+  const CURRENT_VERSION = (() => {
+    const match = /(\d+\.\d+\.\d+)/.exec(versionLabel ? versionLabel.textContent : "");
+    return match ? match[1] : "0.0.16";
+  })();
 
   if (btnGithub) {
     btnGithub.addEventListener("click", () => {
@@ -31,9 +37,11 @@
   }
 
   if (typeof require !== "function" || typeof process !== "object") {
-    for (const button of [btnParams, btnNames, btnEditor, btnShortcuts]) {
+    for (const button of [btnParams, btnNames, btnEditor, btnShortcuts, btnUpdate]) {
+      if (!button) continue;
       button.disabled = true;
     }
+    if (btnUpdate) btnUpdate.hidden = true;
     document.body.dataset.compatibility = "unavailable";
     if (versionLabel) {
       versionLabel.title = "当前 CEP 面板版本 · CEP Node 环境不可用；界面仍正常显示。";
@@ -61,6 +69,11 @@
     busy: false,
     dataDir: null,
     settingsPath: null,
+    updateCachePath: null,
+    updateRequestPath: null,
+    updateAvailable: false,
+    updateVersion: "",
+    updateChecking: false,
     daemonSpawned: false,
     compatibility: "checking",
     compatibilityMessage: "正在连接当前 BAE 的汉化入口…",
@@ -366,6 +379,142 @@
     }
   }
 
+  function readJsonFile(pathname) {
+    try {
+      if (!pathname || !fs.existsSync(pathname)) return null;
+      const parsed = JSON.parse(fs.readFileSync(pathname, "utf8").replace(/^\uFEFF/, ""));
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writeJsonFile(pathname, value) {
+    const temp = `${pathname}.${process.pid}.${Date.now()}.tmp`;
+    const text = JSON.stringify(value, null, 2) + "\n";
+    try {
+      fs.writeFileSync(temp, text, "utf8");
+      try {
+        fs.renameSync(temp, pathname);
+      } catch (_) {
+        fs.writeFileSync(pathname, text, "utf8");
+        try { fs.unlinkSync(temp); } catch (_) {}
+      }
+    } catch (error) {
+      try { fs.unlinkSync(temp); } catch (_) {}
+      throw error;
+    }
+  }
+
+  function syncUpdateFromCache() {
+    let manifest = null;
+    if (Net && state.updateCachePath) {
+      const cache = readJsonFile(state.updateCachePath);
+      if (cache && cache.schema_version === 1 && cache.available === true &&
+          cache.installing !== true && cache.manifest) {
+        try {
+          const parsed = Net.parseUpdateManifest(cache.manifest);
+          if (Net.isNewerVersion(parsed.version, CURRENT_VERSION)) manifest = parsed;
+        } catch (_) {
+          manifest = null;
+        }
+      }
+    }
+    state.updateAvailable = Boolean(manifest);
+    state.updateVersion = manifest ? manifest.version : "";
+    if (btnUpdate) {
+      btnUpdate.hidden = !manifest;
+      btnUpdate.disabled = state.updateChecking;
+      btnUpdate.title = manifest
+        ? `发现新版本 ${manifest.version}（当前 ${CURRENT_VERSION}）；点击打开编辑器更新`
+        : "发现新版本后才显示";
+    }
+    document.body.classList.toggle("has-update", Boolean(manifest));
+  }
+
+  async function checkPanelUpdate() {
+    if (!Net || !state.updateCachePath || state.updateChecking) return;
+    state.updateChecking = true;
+    const now = new Date().toISOString();
+    const previous = readJsonFile(state.updateCachePath) || { schema_version: 1 };
+    try {
+      try {
+        writeJsonFile(state.updateCachePath, Object.assign({}, previous, {
+          schema_version: 1,
+          last_attempt_at: now,
+        }));
+      } catch (_) {}
+      const result = await Net.checkForUpdate(CURRENT_VERSION);
+      const manifest = result.manifest;
+      writeJsonFile(state.updateCachePath, {
+        schema_version: 1,
+        checked_at: new Date().toISOString(),
+        last_attempt_at: now,
+        available: Boolean(result.available),
+        latest_version: manifest.version,
+        manifest: {
+          schema_version: 1,
+          version: manifest.version,
+          tag: manifest.tag,
+          asset: manifest.asset.name,
+          size: manifest.asset.size,
+          sha256: manifest.asset.sha256,
+          published_at: manifest.publishedAt || "",
+          notes: manifest.notes || "",
+        },
+        source: result.source || "",
+      });
+    } catch (_) {
+      // Keep the previous successful result; the timestamp limits retries.
+      try {
+        const latest = readJsonFile(state.updateCachePath) || previous;
+        writeJsonFile(state.updateCachePath, Object.assign({}, latest, {
+          schema_version: 1,
+          last_attempt_at: now,
+        }));
+      } catch (_) {}
+    } finally {
+      state.updateChecking = false;
+      syncUpdateFromCache();
+    }
+  }
+
+  function autoUpdateTick() {
+    if (!Net || !state.updateCachePath) {
+      syncUpdateFromCache();
+      return;
+    }
+    const cache = readJsonFile(state.updateCachePath) || {};
+    const now = Date.now();
+    const checkedAt = Date.parse(cache.checked_at || "");
+    const attemptedAt = Date.parse(cache.last_attempt_at || "");
+    if (Number.isFinite(checkedAt) && now - checkedAt < 24 * 60 * 60 * 1000) {
+      syncUpdateFromCache();
+      return;
+    }
+    if (Number.isFinite(attemptedAt) && now - attemptedAt < 60 * 60 * 1000) {
+      syncUpdateFromCache();
+      return;
+    }
+    checkPanelUpdate().catch(() => {});
+  }
+
+  function requestUpdate() {
+    if (!state.updateAvailable || !state.updateRequestPath) return;
+    try {
+      writeJsonFile(state.updateRequestPath, {
+        schema_version: 1,
+        requested_at: new Date().toISOString(),
+        current_version: CURRENT_VERSION,
+        latest_version: state.updateVersion,
+      });
+    } catch (error) {
+      if (btnUpdate) btnUpdate.title = `无法打开更新页面：${error.message || error}`;
+      return;
+    }
+    openExtension(EDITOR_EXTENSION_ID);
+  }
+
   async function initialize() {
     applyHostTheme();
     if (window.__adobe_cep__ && typeof window.__adobe_cep__.addEventListener === "function") {
@@ -377,6 +526,8 @@
     try {
       state.dataDir = resolveDataDirectory();
       state.settingsPath = path.join(state.dataDir, "settings.json");
+      state.updateCachePath = path.join(state.dataDir, "update-cache.json");
+      state.updateRequestPath = path.join(state.dataDir, "update-request.json");
       fs.mkdirSync(state.dataDir, { recursive: true });
     } catch (error) {
       reportUnavailable(null, error.message);
@@ -392,6 +543,11 @@
     btnNames.addEventListener("click", () => toggleFlag(FLAG_NAMES));
   btnEditor.addEventListener("click", () => openExtension(EDITOR_EXTENSION_ID));
   btnShortcuts.addEventListener("click", () => openExtension(SHORTCUTS_EXTENSION_ID));
+    if (btnUpdate) btnUpdate.addEventListener("click", requestUpdate);
+    syncUpdateFromCache();
+    setTimeout(autoUpdateTick, 1800);
+    setInterval(autoUpdateTick, 30 * 60 * 1000);
+    setInterval(syncUpdateFromCache, 3000);
     setInterval(() => {
       applyHostTheme();
       syncFromSettings();

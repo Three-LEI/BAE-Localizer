@@ -20,5 +20,11 @@
       "source": "Brightness",
       "zh": "S_Glow 的亮度"
     }
-  ]
+  ],
+  "deleted": {
+    "effects": [],
+    "categories": [],
+    "parameters": [],
+    "ambiguous_parameters": []
+  }
 }

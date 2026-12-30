@@ -13,7 +13,7 @@
       "dictCheckClearBtn", "dictBatchTranslateBtn", "dictDeleteSelectedBtn", "dictBatchStatus", "dictTableWrap",
       "dictToAmbigBatchBtn", "dictToPublicBatchBtn",
       "downloadOnlineDictBtn",
-      "onlineDictStatus",
+      "restoreDeletedDictBtn",
       "dictTable", "dictHead", "dictBody", "dictEmpty", "editCard",
       "editMetaSummary", "editBadge", "editEmpty", "editForm", "editMeta", "editZh",
       "editEn", "editResetBtn", "editNote", "textSummary",
@@ -31,12 +31,12 @@
       "openExportDirBtn", "exportStatus", "exportPath", "importMode", "exportFiles",
       "importFromExportsBtn", "refreshExportsBtn", "importFileInput", "importStatus", "aboutPage",
       "aboutVersion", "aboutNames", "aboutParameters", "aboutAmbiguous", "aboutUserCount",
-      "aboutPlugins", "aboutTheme", "aboutDataPath", "pluginModal", "pluginModalTitle",
+      "aboutDataPath", "pluginModal", "pluginModalTitle",
       "pluginModalHint", "pluginCloseBtn", "pluginSearch", "pluginSelectedLabel", "pluginList",
       "pluginCount", "pluginCancelBtn", "pluginConfirmBtn",
-      "aboutProjectBtn", "aboutBaeBtn", "aboutDictionaryRepoBtn",
-      "updateCurrentVersion", "updateCheckBtn", "updateInstallBtn", "updateStatus", "updateNotes",
-      "githubProxyInput", "githubAutoCheck", "githubNetworkSaveBtn", "githubNetworkStatus",
+      "aboutProjectBtn", "aboutBaeBtn",
+      "updateCurrentVersion", "updateCheckBtn", "updateInstallBtn",
+      "toastIcon", "toastMessage", "toastCountdown", "toastProgressBar", "toastConfirmBtn",
     ];
     const result = {};
     for (const id of ids) result[id] = $(id);
@@ -70,9 +70,10 @@
   const tls = require("tls");
   const crypto = require("crypto");
   const Core = window.BaeEditorCore;
+  const Net = window.BaeGithubNet || null;
 
   const PRODUCT = "BAE插件汉化";
-  const VERSION = "0.0.15";
+  const VERSION = "0.0.16";
   const DICT_ROW_HEIGHT = 54;
   const DICT_OVERSCAN = 4;
   const CAPTURE_ROW_HEIGHT = 64;
@@ -150,7 +151,6 @@
   const DEFAULT_YANDEX_ENDPOINT = "https://translate.yandex.net/api/v1/tr.json/translate";
   const PROJECT_REPO_URL = "https://github.com/Three-LEI/BAE-Localizer";
   const BAE_REPO_URL = "https://github.com/FELIXDAD/BetterEffects";
-  const DICTIONARY_REPO_URL = "https://github.com/Three-LEI/BCCandSapphireTranslation";
   const ONLINE_DICTIONARIES = {
     names: {
       label: "名称",
@@ -163,8 +163,6 @@
       url: "https://raw.githubusercontent.com/Three-LEI/BCCandSapphireTranslation/main/Replace_Map.json",
     },
   };
-  const UPDATE_RELEASE_API = "https://api.github.com/repos/Three-LEI/BAE-Localizer/releases/latest";
-  const UPDATE_RELEASES_URL = "https://github.com/Three-LEI/BAE-Localizer/releases";
   const GITHUB_HOSTS = new Set([
     "api.github.com", "github.com", "raw.githubusercontent.com",
     "objects.githubusercontent.com", "release-assets.githubusercontent.com",
@@ -207,10 +205,11 @@
     categoriesPath: "",
     settingsPath: "",
     apiPath: "",
-    githubConfigPath: "",
     githubMetaPath: "",
     updateDir: "",
     updateStatusPath: "",
+    updateCachePath: "",
+    updateRequestPath: "",
     captureMarker: "",
     capturePath: "",
     captureInventoryPath: "",
@@ -294,17 +293,20 @@
       writeError: "",
     },
     captureVirtual: { frame: 0 },
+    captureIndex: { revision: -1, tokens: new Set() },
     modelRevision: 0,
     api: null,
     apiSavedJson: "",
     themeInfo: null,
     searchTimer: null,
     toastTimer: null,
+    toastCloseTimer: null,
+    toastDeadline: 0,
+    toastError: false,
+    updateRequestSignature: "",
+    updateRequestAttemptAt: 0,
     helpFocus: null,
     github: {
-      config: { proxy: "", autoCheck: true, lastCheckAt: "" },
-      effectiveProxy: "",
-      proxySource: "",
       downloadingDictionary: "",
       checking: false,
       downloadingUpdate: false,
@@ -318,7 +320,7 @@
       staged: null,
       installError: "",
       metadata: null,
-      autoTimer: null,
+      cacheSource: "",
       dictionaryStatus: { names: "", parameters: "" },
       dictionaryStatusKind: { names: "", parameters: "" },
     },
@@ -356,24 +358,63 @@
   }
 
   function emptyUser() {
-    return { schema_version: 3, effects: [], categories: [], parameters: [], ambiguous_parameters: [] };
+    return {
+      schema_version: 3,
+      effects: [],
+      categories: [],
+      parameters: [],
+      ambiguous_parameters: [],
+      deleted: { effects: [], categories: [], parameters: [], ambiguous_parameters: [] },
+    };
+  }
+
+  const TOAST_DURATION_MS = 5000;
+
+  function hideToast() {
+    if (state.toastTimer) {
+      clearInterval(state.toastTimer);
+      state.toastTimer = null;
+    }
+    if (state.toastCloseTimer) {
+      clearTimeout(state.toastCloseTimer);
+      state.toastCloseTimer = null;
+    }
+    state.toastDeadline = 0;
+    if (!ui.toast) return;
+    ui.toast.className = "toast" + (state.toastError ? " error" : "");
+    ui.toast.setAttribute("aria-hidden", "true");
+  }
+
+  function updateToastProgress() {
+    const remaining = Math.max(0, state.toastDeadline - Date.now());
+    if (ui.toastCountdown) {
+      ui.toastCountdown.textContent = `${Math.max(1, Math.ceil(remaining / 1000))} 秒后关闭`;
+    }
+    if (ui.toastProgressBar) {
+      ui.toastProgressBar.style.width = `${Math.max(0, Math.min(100, (remaining / TOAST_DURATION_MS) * 100))}%`;
+    }
+    if (remaining <= 0) hideToast();
   }
 
   function showToast(message, error) {
     if (!ui.toast) return;
-    ui.toast.textContent = message;
+    if (state.toastTimer) clearInterval(state.toastTimer);
+    if (state.toastCloseTimer) clearTimeout(state.toastCloseTimer);
+    state.toastError = Boolean(error);
+    if (ui.toastMessage) ui.toastMessage.textContent = message;
+    if (ui.toastIcon) ui.toastIcon.textContent = error ? "!" : "i";
     ui.toast.className = "toast show" + (error ? " error" : "");
-    clearTimeout(state.toastTimer);
-    state.toastTimer = setTimeout(() => {
-      ui.toast.className = "toast" + (error ? " error" : "");
-    }, 4200);
+    ui.toast.setAttribute("aria-hidden", "false");
+    state.toastDeadline = Date.now() + TOAST_DURATION_MS;
+    updateToastProgress();
+    if (state.toastDeadline) {
+      state.toastTimer = setInterval(updateToastProgress, 80);
+    }
+    state.toastCloseTimer = setTimeout(hideToast, TOAST_DURATION_MS);
   }
 
   function showBanner(message, kind) {
-    if (!ui.banner) return;
-    ui.banner.hidden = false;
-    ui.banner.className = "banner" + (kind ? " " + kind : "");
-    ui.banner.textContent = message;
+    showToast(message, kind === "error" || kind === "warn");
   }
 
   function hideBanner() {
@@ -681,7 +722,14 @@
                 }
                 ambiguous = sanitizeAmbiguous(ambiguousRaw, notes, "user.json");
               }
-              source = { schema_version: 3, effects, categories, parameters: publicParameters, ambiguous_parameters: ambiguous };
+              source = {
+                schema_version: 3,
+                effects,
+                categories,
+                parameters: publicParameters,
+                ambiguous_parameters: ambiguous,
+                deleted: normalizeDeleted(parsed.deleted),
+              };
             }
           }
         }
@@ -762,6 +810,30 @@
     return out;
   }
 
+  function normalizeDeleted(raw) {
+    const out = { effects: [], categories: [], parameters: [], ambiguous_parameters: [] };
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    for (const kind of ["effects", "categories", "parameters"]) {
+      const values = new Set();
+      for (const item of Array.isArray(raw[kind]) ? raw[kind] : []) {
+        if (typeof item === "string" && item.trim()) values.add(item.trim());
+      }
+      out[kind] = [...values].sort(compareText);
+    }
+    const ambiguous = new Map();
+    for (const item of Array.isArray(raw.ambiguous_parameters) ? raw.ambiguous_parameters : []) {
+      if (!item || typeof item !== "object") continue;
+      const plugin = asText(item.plugin).trim();
+      const source = asText(item.source).trim();
+      if (!plugin || !source) continue;
+      ambiguous.set(ambiguousKey(plugin, source), { plugin, source });
+    }
+    out.ambiguous_parameters = [...ambiguous.values()].sort(
+      (a, b) => compareText(a.plugin, b.plugin) || compareText(a.source, b.source)
+    );
+    return out;
+  }
+
   // ------------------------------------------------------------- dictionary model
 
   function ambiguousKey(plugin, source) {
@@ -784,8 +856,65 @@
     return `ambiguous\u0000${plugin}\u0000${source}`;
   }
 
+  function tombstoneKey(kind, entry) {
+    if (typeof entry === "string") return entry;
+    if (kind === "effects") return asText(entry.match_name);
+    if (kind === "categories" || kind === "parameters") return asText(entry.source);
+    const plugin = asText(entry.plugin);
+    const source = asText(entry.source);
+    return plugin && source ? ambiguousKey(plugin, source) : "";
+  }
+
+  function identityTombstoneKey(kind, identity) {
+    if (kind === "effects") return asText(identity.match_name);
+    if (kind === "categories" || kind === "parameters") return asText(identity.source);
+    return ambiguousKey(asText(identity.plugin), asText(identity.source));
+  }
+
+  function deletedArray(kind) {
+    return state.user.deleted[INTERNAL[kind]];
+  }
+
+  function isTombstoned(kind, identity) {
+    if (!state.user || !state.user.deleted) return false;
+    const key = identityTombstoneKey(kind, identity);
+    return deletedArray(kind).some((entry) => tombstoneKey(kind, entry) === key);
+  }
+
+  function addTombstone(kind, identity) {
+    const key = identityTombstoneKey(kind, identity);
+    if (!key || isTombstoned(kind, identity)) return false;
+    const entry = kind === "effects"
+      ? identity.match_name
+      : (kind === "categories" || kind === "parameters")
+        ? identity.source
+        : { plugin: identity.plugin, source: identity.source };
+    deletedArray(kind).push(entry);
+    const normalized = normalizeDeleted(state.user.deleted);
+    state.user.deleted = normalized;
+    return true;
+  }
+
+  function removeTombstone(kind, identity) {
+    const key = identityTombstoneKey(kind, identity);
+    const before = deletedArray(kind).length;
+    state.user.deleted[INTERNAL[kind]] = deletedArray(kind)
+      .filter((entry) => tombstoneKey(kind, entry) !== key);
+    return state.user.deleted[INTERNAL[kind]].length !== before;
+  }
+
+  function tombstoneCount() {
+    if (!state.user || !state.user.deleted) return 0;
+    return state.user.deleted.effects.length + state.user.deleted.categories.length +
+      state.user.deleted.parameters.length + state.user.deleted.ambiguous_parameters.length;
+  }
+
   function publicEntryFor(source) {
-    return state.builtin.parameters.get(source);
+    const builtin = state.builtin.parameters.get(source);
+    if (!builtin) return undefined;
+    if (isTombstoned("parameters", { source }) &&
+        !findUserEntry("parameters", { source })) return undefined;
+    return builtin;
   }
 
   /**
@@ -796,23 +925,29 @@
   function layerBase(kind, identity) {
     if (kind === "effects") {
       const base = state.builtin.effects.get(identity.match_name);
+      if (base && isTombstoned(kind, identity)) {
+        return { zh: "", en: base.source || identity.match_name };
+      }
       return base
         ? { zh: base.zh || "", en: base.en || base.source || identity.match_name }
         : { zh: "", en: identity.source || identity.match_name };
     }
     if (kind === "categories") {
       const base = state.builtin.categories.get(identity.source);
+      if (base && isTombstoned(kind, identity)) return { zh: "", en: identity.source };
       return base
         ? { zh: base.zh || "", en: base.en || identity.source }
         : { zh: "", en: identity.source };
     }
     if (kind === "parameters") {
       const base = state.builtin.parameters.get(identity.source);
+      if (base && isTombstoned(kind, identity)) return { zh: "", en: base.en || identity.source };
       return base
         ? { zh: base.zh || "", en: base.en || identity.source }
         : { zh: "", en: identity.source };
     }
     const base = state.builtin.ambiguous.get(ambiguousKey(identity.plugin, identity.source));
+    if (base && isTombstoned(kind, identity)) return { zh: "", en: "" };
     return base ? { zh: base.zh || "", en: base.en || "" } : { zh: "", en: "" };
   }
 
@@ -878,6 +1013,7 @@
       }
       userArrayFor(kind).push(entry);
     }
+    if (target !== undefined) removeTombstone(kind, identity);
     const previous = entry[field];
     if (target === undefined) delete entry[field];
     else entry[field] = target;
@@ -972,6 +1108,12 @@
     out.ambiguous_parameters = [...ambiguous.values()].sort(
       (a, b) => compareText(a.plugin, b.plugin) || compareText(a.source, b.source)
     );
+    out.deleted = normalizeDeleted(document.deleted);
+    for (const kind of ["effects", "categories", "parameters", "ambiguous"]) {
+      const overridden = new Set(out[INTERNAL[kind]].map((entry) => tombstoneKey(kind, entry)));
+      out.deleted[INTERNAL[kind]] = out.deleted[INTERNAL[kind]]
+        .filter((entry) => !overridden.has(tombstoneKey(kind, entry)));
+    }
     return out;
   }
 
@@ -1006,6 +1148,7 @@
     const names = [];
     for (const [matchName, builtin] of state.builtin.effects) {
       const userEffect = state.user.effects.find((entry) => entry.match_name === matchName);
+      if (!userEffect && isTombstoned("effects", { match_name: matchName })) continue;
       const identity = { match_name: matchName, source: (userEffect && userEffect.source) || builtin.source };
       names.push(buildNameEntry("effect", effectNameKey(matchName), identity));
     }
@@ -1015,6 +1158,8 @@
       names.push(buildNameEntry("effect", effectNameKey(userEffect.match_name), identity));
     }
     for (const [source, builtin] of state.builtin.categories) {
+      const userCategory = state.user.categories.find((entry) => entry.source === source);
+      if (!userCategory && isTombstoned("categories", { source })) continue;
       names.push(buildNameEntry("category", categoryNameKey(source), { source: builtin.source }));
     }
     for (const userCategory of state.user.categories) {
@@ -1025,6 +1170,7 @@
     const parameters = [];
     for (const [source, builtin] of state.builtin.parameters) {
       const user = state.user.parameters.find((entry) => entry.source === source);
+      if (!user && isTombstoned("parameters", { source })) continue;
       parameters.push({
         page: "parameters",
         key: parameterKey(source),
@@ -1062,6 +1208,7 @@
     const ambiguous = [];
     for (const [key, builtin] of state.builtin.ambiguous) {
       const user = findUserEntry("ambiguous", { plugin: builtin.plugin, source: builtin.source });
+      if (!user && isTombstoned("ambiguous", { plugin: builtin.plugin, source: builtin.source })) continue;
       const values = effectiveValues("ambiguous", { plugin: builtin.plugin, source: builtin.source });
       ambiguous.push({
         page: "ambiguous",
@@ -2270,15 +2417,13 @@
         ? "请先切回表格编辑模式再下载在线字典"
         : `从 GitHub 下载在线${source.label}字典（${source.file}）并更新用户词典`;
     }
-    if (ui.onlineDictStatus) {
-      ui.onlineDictStatus.hidden = !onlineSupported;
-      if (onlineSupported) {
-        setInlineStatus(
-          ui.onlineDictStatus,
-          onlineDictionaryStatusText(page),
-          state.github.dictionaryStatus[page] ? state.github.dictionaryStatusKind[page] : ""
-        );
-      }
+    if (ui.restoreDeletedDictBtn) {
+      const deleted = tombstoneCount();
+      ui.restoreDeletedDictBtn.hidden = deleted === 0;
+      ui.restoreDeletedDictBtn.disabled = isText || state.saving || state.batch.active ||
+        Boolean(state.github.downloadingDictionary);
+      ui.restoreDeletedDictBtn.textContent = `恢复已删除内置（${formatNumber(deleted)}）`;
+      ui.restoreDeletedDictBtn.title = "解除本地删除遮罩，恢复所有已隐藏的内置词条（尚未保存）";
     }
     ui.viewTableBtn.classList.toggle("active", !isText);
     ui.viewTextBtn.classList.toggle("active", isText);
@@ -2323,471 +2468,97 @@
     if (page === "capture") refreshCapture({ render: false });
     if (page === "api") populateApiForm();
     if (page === "io") refreshExports();
-    if (page === "about") ensurePluginsLoaded();
     renderCurrentPage();
     return true;
   }
 
-  // -------------------------------------------- github network and settings
+  // ------------------------------------------- online metadata and updates
 
-  function defaultGithubConfig() {
-    return { proxy: "", autoCheck: true, lastCheckAt: "" };
-  }
-
-  function loadGithubConfig() {
-    state.github.config = defaultGithubConfig();
-    state.github.configError = "";
+  function loadOnlineMetadata() {
     state.github.metadata = null;
     try {
-      const raw = readTextIfExists(state.githubConfigPath);
-      if (raw !== null) {
-        const parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          if (typeof parsed.proxy === "string") state.github.config.proxy = parsed.proxy.trim();
-          if (parsed.auto_check === false) state.github.config.autoCheck = false;
-          if (typeof parsed.last_check_at === "string") state.github.config.lastCheckAt = parsed.last_check_at;
-        }
-      }
-    } catch (error) {
-      state.github.configError = `网络设置读取失败，已使用默认直连：${error.message}`;
-    }
-    try {
       const raw = readTextIfExists(state.githubMetaPath);
-      if (raw !== null) {
-        const parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
-        if (parsed && typeof parsed === "object" && parsed.sources && typeof parsed.sources === "object") {
-          state.github.metadata = parsed;
-        }
+      if (raw === null) return;
+      const parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
+      if (parsed && typeof parsed === "object" && parsed.sources && typeof parsed.sources === "object") {
+        state.github.metadata = parsed;
       }
     } catch (_) {
       state.github.metadata = null;
     }
-    try {
-      refreshGithubProxyState();
-    } catch (_) {
-      state.github.effectiveProxy = "";
-      state.github.proxySource = "代理配置无效";
-    }
   }
 
-  function persistGithubConfig(patch) {
-    const next = Object.assign({}, state.github.config, patch || {});
-    atomicWriteJson(state.githubConfigPath, {
+  function cacheManifest(manifest) {
+    return {
       schema_version: 1,
-      proxy: next.proxy || "",
-      auto_check: next.autoCheck !== false,
-      last_check_at: next.lastCheckAt || "",
-    });
-    state.github.config = next;
-  }
-
-  function proxyWithCredentials(raw) {
-    let text = String(raw || "").trim();
-    if (!text) return "";
-    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) text = `http://${text}`;
-    let url;
-    try { url = new URL(text); } catch (_) { throw new Error("代理地址格式无效"); }
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
-      throw new Error("目前仅支持 http:// 或 https:// 代理");
-    }
-    if (!url.hostname || (url.pathname && url.pathname !== "/") || url.search || url.hash) {
-      throw new Error("代理地址格式无效");
-    }
-    return url.href.replace(/\/$/, "");
-  }
-
-  function maskProxy(raw) {
-    try {
-      const url = new URL(raw);
-      const auth = url.username || url.password ? "***@" : "";
-      return `${url.protocol}//${auth}${url.host}`;
-    } catch (_) {
-      return raw ? "（已配置）" : "";
-    }
-  }
-
-  function readWindowsSystemProxy() {
-    if (process.platform !== "win32") return "";
-    try {
-      const output = childProcess.execFileSync(
-        "reg.exe",
-        ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"],
-        { encoding: "utf8", windowsHide: true, timeout: 5000 }
-      );
-      let enabled = 0;
-      let server = "";
-      for (const line of String(output || "").split(/\r?\n/)) {
-        const enabledMatch = /\bProxyEnable\s+REG_DWORD\s+(0x[0-9a-fA-F]+|\d+)/.exec(line);
-        if (enabledMatch) enabled = Number(enabledMatch[1]);
-        const serverMatch = /\bProxyServer\s+REG_SZ\s+(.+)$/.exec(line);
-        if (serverMatch) server = serverMatch[1].trim();
-      }
-      if (!enabled || !server) return "";
-      let candidate = server;
-      if (server.includes("=")) {
-        const parts = server.split(";").map((part) => part.trim()).filter(Boolean);
-        const byProtocol = {};
-        for (const part of parts) {
-          const at = part.indexOf("=");
-          if (at > 0) byProtocol[part.slice(0, at).toLowerCase()] = part.slice(at + 1);
-        }
-        candidate = byProtocol.https || byProtocol.http || "";
-      }
-      if (!candidate) return "";
-      return proxyWithCredentials(candidate);
-    } catch (_) {
-      return "";
-    }
-  }
-
-  function resolveGithubProxy() {
-    const configured = state.github.config.proxy.trim();
-    if (configured) return { url: proxyWithCredentials(configured), source: "手动配置" };
-    const envNames = [
-      "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
-    ];
-    for (const name of envNames) {
-      const value = process.env && process.env[name];
-      if (!value) continue;
-      try {
-        return { url: proxyWithCredentials(value), source: `环境变量 ${name}` };
-      } catch (_) {
-        // A SOCKS-only variable is not usable by our HTTP CONNECT client.
-      }
-    }
-    const system = readWindowsSystemProxy();
-    if (system) return { url: system, source: "Windows 系统代理" };
-    return { url: "", source: "直连" };
-  }
-
-  function refreshGithubProxyState() {
-    const info = resolveGithubProxy();
-    state.github.effectiveProxy = info.url;
-    state.github.proxySource = info.source;
-    return info;
-  }
-
-  function isAllowedGithubHost(hostname) {
-    const host = String(hostname || "").toLowerCase();
-    return host === "github.com" || host === "api.github.com" ||
-      host === "raw.githubusercontent.com" || host.endsWith(".githubusercontent.com");
-  }
-
-  function githubRequestBuffer(rawUrl, options) {
-    const opts = Object.assign({}, options || {});
-    const maxBytes = Number(opts.maxBytes) > 0 ? Number(opts.maxBytes) : 64 * 1024 * 1024;
-    const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 30000;
-    const maxRedirects = Number.isInteger(opts.maxRedirects) ? opts.maxRedirects : 5;
-    const method = opts.method || "GET";
-    let proxyRaw = opts.proxy || "";
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const fail = (error) => {
-        if (settled) return;
-        settled = true;
-        reject(error instanceof Error ? error : new Error(String(error)));
-      };
-      const succeed = (value) => {
-        if (settled) return;
-        settled = true;
-        resolve(value);
-      };
-      const perform = (currentUrl, hopsLeft) => {
-        let parsedUrl;
-        try {
-          parsedUrl = new URL(currentUrl);
-        } catch (_) {
-          fail(new Error("GitHub 地址无效"));
-          return;
-        }
-        if (parsedUrl.protocol !== "https:" || parsedUrl.username || parsedUrl.password ||
-            parsedUrl.port || !isAllowedGithubHost(parsedUrl.hostname)) {
-          fail(new Error("不接受的 GitHub 下载地址"));
-          return;
-        }
-        const headers = Object.assign({
-          "User-Agent": `BAEPluginLocalizer/${VERSION}`,
-          Accept: opts.accept || "application/vnd.github+json",
-          Connection: "close",
-        }, opts.headers || {});
-        if (opts.body) headers["Content-Length"] = Buffer.byteLength(opts.body);
-        const onResponse = (response) => {
-          const status = response.statusCode || 0;
-          if ([301, 302, 303, 307, 308].includes(status)) {
-            const location = response.headers && response.headers.location;
-            response.resume();
-            if (hopsLeft <= 0 || !location) {
-              fail(new Error("GitHub 重定向次数过多或缺少目标地址"));
-              return;
-            }
-            let next;
-            try {
-              next = new URL(location, parsedUrl).href;
-            } catch (_) {
-              fail(new Error("GitHub 重定向地址无效"));
-              return;
-            }
-            perform(next, hopsLeft - 1);
-            return;
-          }
-          const chunks = [];
-          let size = 0;
-          response.on("data", (chunk) => {
-            size += chunk.length;
-            if (size > maxBytes) {
-              response.destroy(new Error(`GitHub 响应超过 ${Math.round(maxBytes / (1024 * 1024))} MB 上限`));
-              return;
-            }
-            chunks.push(chunk);
-          });
-          response.on("end", () => {
-            succeed({ status, headers: response.headers || {}, buffer: Buffer.concat(chunks), url: parsedUrl.href });
-          });
-          response.on("error", (error) => fail(new Error(`读取 GitHub 响应失败：${error.message}`)));
-        };
-        const sendRequest = (library, requestOptions) => {
-          let request;
-          try {
-            request = library.request(requestOptions, onResponse);
-          } catch (error) {
-            fail(new Error(`创建 GitHub 请求失败：${error.message}`));
-            return;
-          }
-          request.setTimeout(timeoutMs, () => request.destroy(new Error("GitHub 请求超时")));
-          request.on("error", (error) => fail(new Error(`连接 GitHub 失败：${error.message}`)));
-          if (opts.body) request.write(opts.body);
-          request.end();
-        };
-        if (!proxyRaw) {
-          sendRequest(https, {
-            protocol: "https:",
-            hostname: parsedUrl.hostname,
-            port: 443,
-            path: parsedUrl.pathname + parsedUrl.search,
-            method,
-            headers,
-            agent: false,
-          });
-          return;
-        }
-        let proxy;
-        try {
-          proxy = new URL(proxyRaw);
-        } catch (_) {
-          fail(new Error("GitHub 代理地址无效"));
-          return;
-        }
-        if ((proxy.protocol !== "http:" && proxy.protocol !== "https:") || !proxy.hostname) {
-          fail(new Error("GitHub 代理仅支持 http:// 或 https://"));
-          return;
-        }
-        const proxyLibrary = proxy.protocol === "https:" ? https : http;
-        const proxyPort = Number(proxy.port) || (proxy.protocol === "https:" ? 443 : 80);
-        const connectHeaders = { Host: `${parsedUrl.hostname}:443` };
-        if (proxy.username || proxy.password) {
-          const user = decodeURIComponent(proxy.username || "");
-          const password = decodeURIComponent(proxy.password || "");
-          connectHeaders["Proxy-Authorization"] =
-            `Basic ${Buffer.from(`${user}:${password}`, "utf8").toString("base64")}`;
-        }
-        let connect;
-        try {
-          connect = proxyLibrary.request({
-            host: proxy.hostname,
-            port: proxyPort,
-            method: "CONNECT",
-            path: `${parsedUrl.hostname}:443`,
-            headers: connectHeaders,
-            agent: false,
-          });
-        } catch (error) {
-          fail(new Error(`创建 GitHub 代理请求失败：${error.message}`));
-          return;
-        }
-        connect.setTimeout(timeoutMs, () => connect.destroy(new Error("GitHub 代理连接超时")));
-        connect.on("error", (error) => fail(new Error(`连接 GitHub 代理失败：${error.message}`)));
-        connect.on("connect", (proxyResponse, socket) => {
-          if ((proxyResponse.statusCode || 0) !== 200) {
-            socket.destroy();
-            fail(new Error(`GitHub 代理 CONNECT 失败（HTTP ${proxyResponse.statusCode || 0}）`));
-            return;
-          }
-          let tlsSocket;
-          try {
-            tlsSocket = tls.connect({
-              socket,
-              servername: parsedUrl.hostname,
-              rejectUnauthorized: true,
-            });
-          } catch (error) {
-            socket.destroy();
-            fail(new Error(`建立 GitHub TLS 连接失败：${error.message}`));
-            return;
-          }
-          tlsSocket.on("error", (error) => fail(new Error(`GitHub TLS 连接失败：${error.message}`)));
-          sendRequest(https, {
-            protocol: "https:",
-            hostname: parsedUrl.hostname,
-            port: 443,
-            path: parsedUrl.pathname + parsedUrl.search,
-            method,
-            headers,
-            agent: false,
-            createConnection: () => tlsSocket,
-          });
-        });
-        connect.end();
-      };
-      try {
-        proxyRaw = proxyRaw ? proxyWithCredentials(proxyRaw) : "";
-      } catch (error) {
-        fail(error);
-        return;
-      }
-      perform(rawUrl, maxRedirects);
-    });
-  }
-
-  async function githubFetchJson(url, options) {
-    const response = await githubRequestBuffer(url, Object.assign({ maxBytes: 4 * 1024 * 1024 }, options || {}));
-    let data = null;
-    try { data = JSON.parse(response.buffer.toString("utf8").replace(/^\uFEFF/, "")); } catch (_) {}
-    if (response.status !== 200) {
-      const detail = data && typeof data.message === "string" ? data.message : `HTTP ${response.status}`;
-      const error = new Error(`GitHub 返回 ${response.status}：${detail}`);
-      error.status = response.status;
-      throw error;
-    }
-    if (!data) throw new Error("GitHub 返回的不是有效 JSON");
-    return data;
-  }
-
-  function allowedReleaseDownloadUrl(raw) {
-    try {
-      const url = new URL(String(raw || ""));
-      return url.protocol === "https:" && !url.username && !url.password && !url.port &&
-        url.hostname === "github.com" &&
-        url.pathname.startsWith("/Three-LEI/BAE-Localizer/releases/download/");
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function releaseAssetInfo(asset) {
-    if (!asset || typeof asset !== "object") return null;
-    if (asset.state && asset.state !== "uploaded") return null;
-    if (!allowedReleaseDownloadUrl(asset.browser_download_url)) return null;
-    const size = Number(asset.size) || 0;
-    if (size <= 0 || size > 64 * 1024 * 1024) return null;
-    let digestSha256 = "";
-    if (typeof asset.digest === "string" && asset.digest) {
-      const match = /^sha256:([0-9a-f]{64})$/i.exec(asset.digest);
-      if (!match) return null;
-      digestSha256 = match[1].toLowerCase();
-    }
-    return {
-      name: asset.name,
-      size,
-      url: asset.browser_download_url,
-      digestSha256,
-      id: asset.id,
+      version: manifest.version,
+      tag: manifest.tag,
+      asset: manifest.asset.name,
+      size: manifest.asset.size,
+      sha256: manifest.asset.sha256,
+      published_at: manifest.publishedAt || "",
+      notes: manifest.notes || "",
     };
   }
 
-  function normalizeLatestRelease(raw) {
-    if (!raw || typeof raw !== "object") throw new Error("GitHub Release 数据格式无效");
-    if (raw.draft || raw.prerelease) throw new Error("最新发布不是稳定版本");
-    const tag = String(raw.tag_name || "").trim();
-    if (!Core.parseSemver(tag)) throw new Error("GitHub Release 的版本标签无效");
-    const version = tag.replace(/^v/i, "");
-    const assets = Array.isArray(raw.assets) ? raw.assets : [];
-    const expected = `BAE-Localizer-${version}.zip`;
-    const rawAsset = assets.find((asset) => asset && asset.name === expected) || null;
-    const checksumRaw = assets.find((asset) => asset && asset.name === "SHA256SUMS.txt") || null;
-    return {
-      version,
-      tag,
-      notes: String(raw.body || "").trim().slice(0, 6000),
-      publishedAt: String(raw.published_at || ""),
-      htmlUrl: allowedReleaseDownloadUrl(raw.html_url) ? raw.html_url : UPDATE_RELEASES_URL,
-      asset: rawAsset ? releaseAssetInfo(rawAsset) : null,
-      assetDeclared: Boolean(rawAsset),
-      assetName: expected,
-      checksumAsset: checksumRaw ? releaseAssetInfo(checksumRaw) : null,
-    };
+  function persistUpdateCache(manifest, available, source, extra) {
+    if (!state.updateCachePath || !manifest) return;
+    try {
+      atomicWriteJson(state.updateCachePath, Object.assign({
+        schema_version: 1,
+        checked_at: new Date().toISOString(),
+        last_attempt_at: new Date().toISOString(),
+        available: Boolean(available),
+        latest_version: manifest.version,
+        manifest: cacheManifest(manifest),
+        source: source || "",
+      }, extra || {}));
+    } catch (_) {
+      // A cache write failure must not hide a downloaded update or block editing.
+    }
   }
 
-  async function fetchLatestRelease(proxyUrl) {
-    const data = await githubFetchJson(UPDATE_RELEASE_API, {
-      proxy: proxyUrl,
-      accept: "application/vnd.github+json",
-      timeoutMs: 30000,
-      maxBytes: 4 * 1024 * 1024,
-    });
-    return normalizeLatestRelease(data);
-  }
-
-  function parseChecksumFile(text, assetName) {
-    for (const line of String(text || "").split(/\r?\n/)) {
-      const match = /^([0-9a-f]{64})\s+\*?(.+?)\s*$/i.exec(line.trim());
-      if (match && match[2] === assetName) return match[1].toLowerCase();
+  function loadUpdateCache() {
+    state.github.available = null;
+    state.github.latest = null;
+    state.github.checked = false;
+    if (!Net || !state.updateCachePath) return;
+    try {
+      const raw = readTextIfExists(state.updateCachePath);
+      if (raw === null) return;
+      const parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
+      if (!parsed || typeof parsed !== "object" || parsed.schema_version !== 1) return;
+      if (!parsed.manifest) return;
+      const manifest = Net.parseUpdateManifest(parsed.manifest);
+      state.github.latest = manifest;
+      state.github.checked = true;
+      state.github.cacheSource = asText(parsed.source);
+      if (parsed.available === true && parsed.installing !== true &&
+          Net.isNewerVersion(manifest.version, VERSION)) {
+        state.github.available = manifest;
+      }
+    } catch (_) {
+      // Ignore an incomplete cache; the next check replaces it.
     }
-    return "";
-  }
-
-  async function resolveUpdateChecksum(release, proxyUrl) {
-    if (release.asset.digestSha256) return release.asset.digestSha256;
-    if (!release.checksumAsset) {
-      throw new Error("发布未提供 SHA-256 摘要或 SHA256SUMS.txt，已拒绝自动安装");
-    }
-    const response = await githubRequestBuffer(release.checksumAsset.url, {
-      proxy: proxyUrl,
-      accept: "text/plain",
-      timeoutMs: 30000,
-      maxBytes: 2 * 1024 * 1024,
-    });
-    if (response.status !== 200) {
-      throw new Error(`下载 SHA256SUMS.txt 失败（HTTP ${response.status}）`);
-    }
-    const checksum = parseChecksumFile(response.buffer.toString("utf8"), release.asset.name);
-    if (!checksum) throw new Error("SHA256SUMS.txt 中没有当前更新包的摘要");
-    return checksum;
   }
 
   function renderUpdateUi() {
     if (ui.updateCurrentVersion) ui.updateCurrentVersion.textContent = `当前版本 ${VERSION}`;
-    if (ui.updateStatus) {
-      setInlineStatus(ui.updateStatus, state.github.status || "尚未检查更新。", state.github.statusKind);
-    }
-    if (ui.updateNotes) {
-      const notes = state.github.available && state.github.available.notes;
-      ui.updateNotes.hidden = !notes;
-      ui.updateNotes.textContent = notes || "";
-    }
     const busy = state.github.checking || state.github.downloadingUpdate;
     if (ui.updateCheckBtn) {
       ui.updateCheckBtn.disabled = busy;
       ui.updateCheckBtn.textContent = state.github.checking ? "正在检查…" : "检查更新";
     }
     if (ui.updateInstallBtn) {
-      ui.updateInstallBtn.disabled = busy || state.github.launched || !state.github.available;
-      ui.updateInstallBtn.textContent = state.github.downloadingUpdate ? "正在下载并校验…" : "下载并安装更新";
-    }
-    if (ui.githubProxyInput && document.activeElement !== ui.githubProxyInput) {
-      ui.githubProxyInput.value = state.github.config.proxy || "";
-    }
-    if (ui.githubAutoCheck) ui.githubAutoCheck.checked = state.github.config.autoCheck !== false;
-    if (ui.githubNetworkStatus) {
-      if (state.github.configError) {
-        setInlineStatus(ui.githubNetworkStatus, state.github.configError, "error");
-      } else if (state.github.proxySource === "代理配置无效") {
-        setInlineStatus(ui.githubNetworkStatus, "代理配置无效，请检查地址；当前 GitHub 请求不可用。", "error");
-      } else {
-        const proxyText = state.github.effectiveProxy
-          ? `${state.github.proxySource} · ${maskProxy(state.github.effectiveProxy)}`
-          : state.github.proxySource || "直连";
-        setInlineStatus(ui.githubNetworkStatus, `当前 GitHub 网络：${proxyText}`, "");
-      }
+      const available = state.github.available;
+      ui.updateInstallBtn.hidden = !available;
+      ui.updateInstallBtn.disabled = busy || state.github.launched || !available;
+      ui.updateInstallBtn.textContent = state.github.downloadingUpdate
+        ? "正在下载并校验…"
+        : available ? `下载并安装 v${available.version}` : "下载并安装更新";
+      ui.updateInstallBtn.title = available
+        ? `下载 ${available.asset.name}（${formatNumber(Math.round(available.asset.size / 1024))} KB），校验后等待 BAE 退出并安装`
+        : "发现新版本后可下载并安装";
     }
   }
 
@@ -2799,117 +2570,101 @@
       if (!parsed || typeof parsed !== "object") return;
       if (parsed.state === "done" && parsed.version === VERSION) {
         state.github.status = `已自动更新到 ${parsed.version}。`;
-        state.github.statusKind = "success";
       } else if (parsed.state === "failed") {
         state.github.status = `上次自动更新未完成：${parsed.message || "未知错误"}`;
-        state.github.statusKind = "error";
       } else if (parsed.state === "installing") {
         state.github.status = `更新 ${parsed.version || ""} 正在安装，等待 BAE 退出。`;
-        state.github.statusKind = "";
       }
     } catch (_) {
       // A missing or stale status file is not an error for normal editing.
     }
   }
 
-  function scheduleAutoUpdateCheck() {
-    if (state.github.autoTimer) {
-      clearTimeout(state.github.autoTimer);
-      state.github.autoTimer = null;
-    }
-    if (state.github.config.autoCheck === false) return;
-    const last = Date.parse(state.github.config.lastCheckAt || "");
-    if (Number.isFinite(last) && Date.now() - last < 24 * 60 * 60 * 1000) return;
-    state.github.autoTimer = setTimeout(() => {
-      state.github.autoTimer = null;
-      checkForUpdates({ auto: true }).catch(() => {});
-    }, 2500);
-  }
-
   async function checkForUpdates(options) {
-    const auto = Boolean(options && options.auto);
+    const quiet = Boolean(options && options.quiet);
+    if (!Net) {
+      if (!quiet) showToast("网络组件未加载，无法检查更新。", true);
+      return;
+    }
     if (state.github.checking || state.github.downloadingUpdate) return;
     if (state.github.launched) {
-      state.github.status = "更新安装器已启动，请保存并完全退出 BAE，等待自动替换和重新启动。";
-      state.github.statusKind = "";
-      if (state.page === "about") renderUpdateUi();
+      if (!quiet) showToast("更新安装器已启动，请保存并完全退出 BAE。");
       return;
     }
     state.github.checking = true;
-    state.github.status = "正在检查 GitHub Releases…";
-    state.github.statusKind = "";
     if (state.page === "about") renderUpdateUi();
     try {
-      const proxyInfo = refreshGithubProxyState();
-      const release = await fetchLatestRelease(proxyInfo.url);
-      state.github.latest = release;
+      const result = await Net.checkForUpdate(VERSION);
+      state.github.latest = result.manifest;
       state.github.checked = true;
-      if (Core.isNewerVersion(release.version, VERSION)) {
-        if (!release.asset) {
-          state.github.available = null;
-          state.github.status = `发现新版本 ${release.version}，但发布中没有匹配的 ${release.assetName}。`;
-          state.github.statusKind = "warning";
-        } else {
-          state.github.available = release;
-          state.github.status = `发现新版本 ${release.version}（当前 ${VERSION}）。`;
-          state.github.statusKind = "success";
-          if (auto) showToast(`发现新版本 ${release.version}，可在“关于”页查看并下载更新。`);
+      state.github.cacheSource = result.source;
+      if (result.available) {
+        state.github.available = result.manifest;
+        state.github.status = `发现新版本 ${result.manifest.version}（当前 ${VERSION}）。`;
+        persistUpdateCache(result.manifest, true, result.source);
+        if (!quiet) {
+          showToast(`发现新版本 ${result.manifest.version}，主面板已显示“更新”按钮，也可在这里下载安装。`);
         }
       } else {
         state.github.available = null;
-        state.github.status = `已是最新版本（${release.version}）。`;
-        state.github.statusKind = "success";
-      }
-      state.github.config.lastCheckAt = new Date().toISOString();
-      try {
-        persistGithubConfig({});
-      } catch (_) {
-        // The check result stays visible even if the timestamp cannot be saved.
+        state.github.status = `已是最新版本（${result.manifest.version}）。`;
+        persistUpdateCache(result.manifest, false, result.source);
+        if (!quiet) showToast(`已是最新版本（${result.manifest.version}）。`);
       }
     } catch (error) {
-      if (error && error.status === 404) {
-        state.github.available = null;
-        state.github.checked = true;
-        state.github.status = "仓库尚未发布 Release。";
-        state.github.statusKind = "";
-        state.github.config.lastCheckAt = new Date().toISOString();
-        try { persistGithubConfig({}); } catch (_) {}
-      } else {
-        state.github.available = null;
-        state.github.status = `检查更新失败：${error.message || error}`;
-        state.github.statusKind = "error";
-        if (!auto) showToast(state.github.status, true);
-      }
+      state.github.status = `检查更新失败：${error.message || error}`;
+      if (!quiet) showToast(`检查更新失败：${error.message || error}`, true);
     } finally {
       state.github.checking = false;
       if (state.page === "about") renderUpdateUi();
     }
   }
 
-  function saveGithubNetworkSettings() {
-    if (!ui.githubProxyInput) return;
+  function consumeUpdateRequest() {
+    if (!state.updateRequestPath) return;
+    let raw;
     try {
-      const raw = ui.githubProxyInput.value.trim();
-      const proxy = raw ? proxyWithCredentials(raw) : "";
-      persistGithubConfig({
-        proxy,
-        autoCheck: Boolean(ui.githubAutoCheck && ui.githubAutoCheck.checked),
-      });
-      state.github.configError = "";
-      refreshGithubProxyState();
-      renderUpdateUi();
-      if (ui.githubNetworkStatus) {
-        const display = state.github.effectiveProxy
-          ? `${state.github.proxySource} · ${maskProxy(state.github.effectiveProxy)}`
-          : state.github.proxySource;
-        setInlineStatus(ui.githubNetworkStatus, `网络设置已保存。当前 GitHub 网络：${display}`, "success");
-      }
-      showToast("GitHub 网络设置已保存。");
-      scheduleAutoUpdateCheck();
-    } catch (error) {
-      state.github.configError = `代理设置无效：${error.message || error}`;
-      if (ui.githubNetworkStatus) setInlineStatus(ui.githubNetworkStatus, state.github.configError, "error");
-      showToast(state.github.configError, true);
+      raw = readTextIfExists(state.updateRequestPath);
+    } catch (_) {
+      return;
+    }
+    if (raw === null) {
+      state.updateRequestSignature = "";
+      return;
+    }
+    let parsed = null;
+    let stat = null;
+    try {
+      stat = fs.statSync(state.updateRequestPath);
+      parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
+    } catch (_) {
+      try { fs.unlinkSync(state.updateRequestPath); } catch (_) {}
+      return;
+    }
+    if (!parsed || typeof parsed !== "object") {
+      try { fs.unlinkSync(state.updateRequestPath); } catch (_) {}
+      return;
+    }
+    const signature = `${stat.mtimeMs}:${raw.length}`;
+    if (state.updateRequestSignature === signature &&
+        Date.now() - state.updateRequestAttemptAt < 8000) return;
+    state.updateRequestSignature = signature;
+    state.updateRequestAttemptAt = Date.now();
+    if (!navigate("about")) return;
+    try {
+      fs.unlinkSync(state.updateRequestPath);
+    } catch (_) {
+      return;
+    }
+    state.updateRequestSignature = "";
+    const section = document.getElementById("updateSection");
+    if (section && typeof section.scrollIntoView === "function") {
+      section.scrollIntoView({ block: "nearest" });
+    }
+    clearTimeout(state.searchTimer);
+    const latest = asText(parsed.latest_version);
+    if (latest && Net && Net.isNewerVersion(latest, VERSION)) {
+      showToast(`发现新版本 ${latest}，可在“关于”页下载并安装。`);
     }
   }
 
@@ -2944,21 +2699,14 @@
     state.github.statusKind = "";
     if (state.page === "about") renderUpdateUi();
     try {
-      const proxyInfo = refreshGithubProxyState();
-      const expected = await resolveUpdateChecksum(release, proxyInfo.url);
-      const response = await githubRequestBuffer(release.asset.url, {
-        proxy: proxyInfo.url,
-        accept: "application/octet-stream",
-        timeoutMs: 120000,
-        maxBytes: 64 * 1024 * 1024,
-      });
-      if (response.status !== 200) throw new Error(`下载更新失败（HTTP ${response.status}）`);
-      const buffer = response.buffer;
+      if (!Net) throw new Error("网络组件未加载，无法下载更新");
+      const downloaded = await Net.fetchReleaseAsset(release);
+      const buffer = downloaded.buffer;
       if (buffer.length !== release.asset.size) {
         throw new Error(`更新包大小不符（期望 ${release.asset.size}，实际 ${buffer.length}）`);
       }
       const actual = crypto.createHash("sha256").update(buffer).digest("hex").toLowerCase();
-      if (actual !== expected) throw new Error("更新包 SHA-256 校验失败，已拒绝安装");
+      if (actual !== release.asset.sha256) throw new Error("更新包 SHA-256 校验失败，已拒绝安装");
       const updaterSource = path.join(__dirname, "update.ps1");
       if (!fs.existsSync(updaterSource)) throw new Error("扩展缺少 update.ps1 更新安装脚本");
       const stagingRoot = path.join(state.updateDir, `pending-${Date.now()}`);
@@ -3001,6 +2749,7 @@
         state.github.launched = false;
         state.github.status = `更新安装器启动失败：${error.message || error}`;
         state.github.statusKind = "error";
+        persistUpdateCache(release, true, state.github.cacheSource || "", { installing: false });
         if (state.page === "about") renderUpdateUi();
       });
       child.unref();
@@ -3009,7 +2758,10 @@
       state.github.available = null;
       state.github.status = `更新 ${release.version} 已下载并通过 SHA-256 校验。安装器已启动：请保存并完全退出 BAE，退出后会自动替换并重新启动。`;
       state.github.statusKind = "success";
-      showToast(`更新 ${release.version} 已下载并校验，请保存并完全退出 BAE 以自动安装。`);
+      persistUpdateCache(release, false, downloaded.source, { installing: true });
+      showToast(
+        `更新 ${release.version} 已通过 ${downloaded.source} 下载并校验，请保存并完全退出 BAE 以自动安装。`
+      );
     } catch (error) {
       state.github.status = `更新下载或校验失败：${error.message || error}`;
       state.github.statusKind = "error";
@@ -3038,6 +2790,7 @@
       for (const item of entries) {
         const builtin = state.builtin.parameters.get(item.source);
         const user = userMap.get(item.source);
+        if (isTombstoned("parameters", { source: item.source }) && !user) continue;
         const previous = user && typeof user.zh === "string" ? user.zh : (builtin ? builtin.zh : "");
         targets.push({
           layer: "parameters",
@@ -3055,6 +2808,7 @@
     for (const item of classified.categories) {
       const builtin = state.builtin.categories.get(item.source);
       const user = userCategories.get(item.source);
+      if (isTombstoned("categories", { source: item.source }) && !user) continue;
       const previous = user && typeof user.zh === "string" ? user.zh : (builtin ? builtin.zh : "");
       targets.push({
         layer: "categories",
@@ -3075,6 +2829,7 @@
           source: builtin ? builtin.source : item.source,
         };
         const user = userEffects.get(matchName);
+        if (isTombstoned("effects", identity) && !user) continue;
         const previous = user && typeof user.zh === "string" ? user.zh : (builtin ? builtin.zh : "");
         targets.push({
           layer: "effects",
@@ -3123,17 +2878,6 @@
     state.user = normalizeUserDoc(state.user);
   }
 
-  function onlineDictionaryStatusText(kind) {
-    const current = state.github.dictionaryStatus[kind];
-    if (current) return current;
-    const metadata = state.github.metadata && state.github.metadata.sources
-      ? state.github.metadata.sources[kind]
-      : null;
-    if (!metadata) return "";
-    const when = String(metadata.downloaded_at || "").replace("T", " ").replace(/\.\d+Z$/, " UTC");
-    return `上次在线更新：${when} · ${formatNumber(metadata.usable || 0)} 条`;
-  }
-
   async function downloadOnlineDictionary(kind) {
     const source = ONLINE_DICTIONARIES[kind];
     if (!source) return;
@@ -3154,18 +2898,10 @@
     state.github.dictionaryStatusKind[kind] = "";
     if (state.page === kind) renderDictPage();
     try {
-      const proxyInfo = refreshGithubProxyState();
-      const response = await githubRequestBuffer(source.url, {
-        proxy: proxyInfo.url,
-        accept: "application/json",
-        timeoutMs: 60000,
-        maxBytes: 16 * 1024 * 1024,
-      });
-      if (response.status !== 200) {
-        throw new Error(`下载在线${source.label}字典失败（HTTP ${response.status}）`);
-      }
-      const digest = crypto.createHash("sha256").update(response.buffer).digest("hex");
-      const text = response.buffer.toString("utf8");
+      if (!Net) throw new Error("网络组件未加载，无法下载在线字典");
+      const downloaded = await Net.fetchDictionaryFile(kind);
+      const digest = downloaded.sha256;
+      const text = downloaded.text;
       const parsed = Core.parseOnlineDictionaryMap(text);
       if (!parsed.entries.length) {
         throw new Error("在线字典中没有可用的“原文:译文”词条");
@@ -3215,6 +2951,8 @@
       metadata.sources[kind] = {
         file: source.file,
         url: source.url,
+        source: downloaded.source,
+        source_url: downloaded.sourceUrl,
         sha256: digest,
         downloaded_at: new Date().toISOString(),
         total: parsed.stats.total,
@@ -3391,8 +3129,6 @@
         ? "必填；仅保存在本机 api.json"
         : freeProvider ? "免费免登录，无需 API Key" : "当前服务不使用 Key";
     ui.apiSystem.placeholder = provider === "openai" ? "留空使用内置的界面翻译提示词" : "当前服务不使用提示词";
-    ui.apiStatus.textContent = "";
-    ui.apiStatus.className = "inline-status";
     renderApiPage();
   }
 
@@ -3461,14 +3197,10 @@
         values: state.api.values,
       });
     } catch (error) {
-      ui.apiStatus.className = "inline-status error";
-      ui.apiStatus.textContent = `保存失败：${error.message}`;
       showToast(`保存 API 配置失败：${error.message}`, true);
       return;
     }
     state.apiSavedJson = JSON.stringify(apiComposite());
-    ui.apiStatus.className = "inline-status success";
-    ui.apiStatus.textContent = "配置已保存到本机 api.json。";
     renderApiPage();
     updateDirtyUi();
     updateNavCounts();
@@ -4119,25 +3851,21 @@
     rememberApiForm();
     const provider = state.api.provider;
     if (provider === "none") {
-      ui.apiStatus.className = "inline-status error";
-      ui.apiStatus.textContent = "未启用翻译服务：请先选择一个服务并保存配置。";
+      showToast("未启用翻译服务：请先选择一个服务并保存配置。", true);
       return;
     }
     const button = ui.apiTestBtn;
     button.disabled = true;
     const original = button.textContent;
     button.textContent = "测试中…";
-    ui.apiStatus.className = "inline-status";
-    ui.apiStatus.textContent = "正在测试当前表单中的配置…";
+    showToast("正在测试当前表单中的配置…");
     try {
       const sample = await performTranslation("Brightness");
-      ui.apiStatus.className = "inline-status success";
-      ui.apiStatus.textContent = provider === "mock"
+      showToast(provider === "mock"
         ? `Mock 可用：${sample}`
-        : `连接成功，测试译文：${sample.slice(0, 140)}`;
+        : `连接成功，测试译文：${sample.slice(0, 140)}`);
     } catch (error) {
-      ui.apiStatus.className = "inline-status error";
-      ui.apiStatus.textContent = `测试失败：${error.message}`;
+      showToast(`测试失败：${error.message}`, true);
     } finally {
       button.disabled = false;
       button.textContent = original;
@@ -4264,41 +3992,60 @@
       showToast("请先勾选要删除的词条。", true);
       return;
     }
-    const removable = entries.filter((entry) => entry.hasOverride);
-    const protectedCount = entries.length - removable.length;
-    if (!removable.length) {
-      showToast("所选词条都是没有被用户覆盖的内置词条，内置词典不能在这里删除。可以重置用户覆盖，或在自动捕获缓存中删除候选。", true);
-      return;
-    }
-    const resetCount = removable.filter((entry) => entry.builtin).length;
-    const userOnlyCount = removable.length - resetCount;
+    const builtinEntries = entries.filter((entry) => entry.builtin);
+    const userOnlyCount = entries.length - builtinEntries.length;
+    const builtinWithOverride = builtinEntries.filter((entry) => entry.hasOverride).length;
     const message = [
-      `将在草稿中删除 ${formatNumber(removable.length)} 条所选用户词条：`,
-      userOnlyCount ? `${formatNumber(userOnlyCount)} 条为纯用户新增词条，会从列表消失；` : "",
-      resetCount ? `${formatNumber(resetCount)} 条覆盖了内置词条，删除后恢复内置译文；` : "",
-      protectedCount ? `${formatNumber(protectedCount)} 条没有用户覆盖的纯内置词条会保留；` : "",
-      "内置词典本身不会被修改。此操作先进入草稿，点击“保存更改”后才写入 user.json。是否继续？",
+      `将在草稿中删除 ${formatNumber(entries.length)} 条所选词条：`,
+      userOnlyCount ? `· ${formatNumber(userOnlyCount)} 条为纯用户新增词条，会从列表直接删除；` : "",
+      builtinEntries.length
+        ? `· ${formatNumber(builtinEntries.length)} 条为内置词条，会写入本地删除遮罩` +
+          (builtinWithOverride ? `（其中 ${formatNumber(builtinWithOverride)} 条同时移除你的覆盖）` : "") + "；"
+        : "",
+      builtinEntries.length
+        ? "内置词典文件本身不会被修改；保存后这些词条会从编辑器列表和 BAE 汉化中隐藏，可用“恢复已删除内置”恢复。"
+        : "",
+      "此操作先进入草稿，点击“保存更改”后才写入 user.json。是否继续？",
     ].filter(Boolean).join("\n");
     if (!window.confirm(message)) return;
     let removed = 0;
-    for (const entry of removable) {
+    let masked = 0;
+    for (const entry of entries) {
       const kind = internalKindFor(page, entry.identity);
-      if (removeUserEntry(kind, entry.identity)) {
-        state.checked[page].delete(entry.key);
-        removed += 1;
-      }
+      const hadOverride = removeUserEntry(kind, entry.identity);
+      const added = entry.builtin && addTombstone(kind, entry.identity);
+      if (added) masked += 1;
+      state.checked[page].delete(entry.key);
+      if (hadOverride || added) removed += 1;
     }
     rebuildModel();
     updateDirtyUi();
     updateNavCounts();
-    renderList({ preserveScroll: true });
-    renderEditForm();
+    renderDictPage();
     showToast(
-      `已从草稿删除 ${formatNumber(removed)} 条用户词条` +
-      (protectedCount ? `；${formatNumber(protectedCount)} 条纯内置词条不能删除，已保留勾选` : "") +
-      "。保存更改后生效。",
-      protectedCount > 0
+      `已从草稿删除 ${formatNumber(removed)} 条词条` +
+      (masked ? `（其中 ${formatNumber(masked)} 条内置词条已加入本地删除遮罩）` : "") +
+      "。保存更改后生效。"
     );
+  }
+
+  function restoreAllDeletedBuiltins() {
+    const count = tombstoneCount();
+    if (!count) return;
+    if (state.batch.active || state.saving) {
+      showToast("正在保存或批量翻译，请完成后再恢复内置词条。", true);
+      return;
+    }
+    if (!window.confirm(
+      `将解除全部 ${formatNumber(count)} 条内置词条的本地删除遮罩，恢复内置词典的译文。\n\n` +
+      "这些词条会在保存后重新显示并参与 BAE 汉化；纯用户词条不会恢复。是否继续？"
+    )) return;
+    state.user.deleted = normalizeDeleted(null);
+    rebuildModel();
+    updateDirtyUi();
+    updateNavCounts();
+    renderDictPage();
+    showToast(`已恢复 ${formatNumber(count)} 条内置词条（尚未保存）。`);
   }
 
   function addCheckedAmbiguousToPublic() {
@@ -4525,23 +4272,36 @@
     return captureMergedItems().filter((item) => captureTabForItem(item) === tab);
   }
 
-  function isCaptureResolved(item) {
-    if (item.kind === "name") {
-      if (item.type === "group") {
-        const category = findModelEntry("names", categoryNameKey(item.source));
-        return Boolean(category && nonempty(category.zh));
-      }
-      const entry = findModelEntry("names", effectNameKey(item.plugin));
-      return Boolean(entry && nonempty(entry.zh));
+  function captureTranslatedTokenIndex() {
+    if (state.captureIndex.revision === state.modelRevision) return state.captureIndex.tokens;
+    const tokens = new Set();
+    const add = (value) => {
+      if (nonempty(value)) tokens.add(value);
+    };
+    for (const entry of state.model.names) {
+      if (!nonempty(entry.zh)) continue;
+      add(entry.identity && entry.identity.match_name);
+      add(entry.identity && entry.identity.source);
+      add(entry.displaySource);
+      add(entry.en);
     }
-    const userPublic = findUserEntry("parameters", { source: item.source });
-    if (userPublic && nonempty(userPublic.zh)) return true;
-    const publicEntry = publicEntryFor(item.source);
-    if (publicEntry && nonempty(publicEntry.zh)) return true;
-    const userEntry = findUserEntry("ambiguous", { plugin: item.plugin, source: item.source });
-    if (userEntry && nonempty(userEntry.zh)) return true;
-    const builtinEntry = state.builtin.ambiguous.get(ambiguousKey(item.plugin, item.source));
-    return Boolean(builtinEntry && nonempty(builtinEntry.zh));
+    for (const page of ["parameters", "ambiguous"]) {
+      for (const entry of state.model[page]) {
+        if (nonempty(entry.zh)) add(entry.source);
+      }
+    }
+    state.captureIndex = { revision: state.modelRevision, tokens };
+    return tokens;
+  }
+
+  function isCaptureResolved(item) {
+    const tokens = captureTranslatedTokenIndex();
+    if (nonempty(item.source) && tokens.has(item.source)) return true;
+    if (item.kind === "name" && item.type !== "group") {
+      return (nonempty(item.plugin) && tokens.has(item.plugin)) ||
+        (nonempty(item.effectName) && tokens.has(item.effectName));
+    }
+    return false;
   }
 
   function unresolvedCaptureItems(tab) {
@@ -5377,9 +5137,12 @@
   // ------------------------------------------------------------ import/export
 
   function setInlineStatus(element, text, kind) {
-    if (!element) return;
-    element.textContent = text;
-    element.className = "inline-status" + (kind ? " " + kind : "");
+    if (!text) return;
+    showToast(text, kind === "error" || kind === "warning");
+    if (element) {
+      element.textContent = text;
+      element.className = "inline-status" + (kind ? " " + kind : "");
+    }
   }
 
   function openExternalHttps(rawUrl) {
@@ -5589,7 +5352,6 @@
       showToast(`已导出 ${written.length} 个文件到 exports 目录。`);
     } catch (error) {
       setInlineStatus(ui.exportStatus, `导出失败：${error.message}`, "error");
-      showToast(`导出失败：${error.message}`, true);
     }
   }
 
@@ -5798,7 +5560,6 @@
     const after = JSON.stringify(normalizeCurrentUser());
     if (before === after) {
       setInlineStatus(ui.importStatus, `导入 ${filename} 没有产生新的用户覆盖。`, "warning");
-      showToast("导入内容没有产生新的用户覆盖。");
       return;
     }
     const parts = [];
@@ -5812,7 +5573,6 @@
     if (result.saved) {
       if (result.applied) {
         setInlineStatus(ui.importStatus, `已从 ${filename} 导入并应用：${parts.join("；")}。`, "success");
-        showToast("导入完成，已写入用户词典并刷新 BAE。");
       } else {
         setInlineStatus(ui.importStatus, `已导入并保存（${parts.join("；")}），但刷新 BAE 失败：${result.error}`, "warning");
       }
@@ -5843,7 +5603,6 @@
       await importDictionaryText(text, file.name || "所选文件");
     } catch (error) {
       setInlineStatus(ui.importStatus, `导入失败：${error.message}`, "error");
-      showToast(`导入失败：${error.message}`, true);
     } finally {
       ui.importFileInput.value = "";
     }
@@ -5861,7 +5620,6 @@
       await importDictionaryText(text, entry.name);
     } catch (error) {
       setInlineStatus(ui.importStatus, `导入失败：${error.message}`, "error");
-      showToast(`导入失败：${error.message}`, true);
     }
   }
 
@@ -6222,7 +5980,6 @@
   // ----------------------------------------------------------------- about
 
   function renderAbout() {
-    ensurePluginsLoaded();
     ui.aboutVersion.textContent = VERSION;
     const effects = state.model.names.filter((entry) => entry.type === "effect").length;
     const categories = state.model.names.filter((entry) => entry.type === "category").length;
@@ -6234,19 +5991,8 @@
     const userCount = normalized.effects.length + normalized.categories.length +
       normalized.parameters.length + normalized.ambiguous_parameters.length;
     ui.aboutUserCount.textContent = `${formatNumber(userCount)} 条` +
+      (tombstoneCount() ? ` · 已隐藏内置 ${formatNumber(tombstoneCount())} 条` : "") +
       (state.migrationPending ? "（旧版数据待并入）" : "");
-    const files = new Set(state.pluginList.filter((plugin) => plugin.detected && plugin.file).map((plugin) => plugin.file));
-    if (state.pluginsLoading && !state.pluginsLoaded && state.pluginList.length === 0) {
-      ui.aboutPlugins.textContent = "正在后台读取本机插件索引…";
-    } else if (state.pluginsError && files.size === 0) {
-      ui.aboutPlugins.textContent = `${formatNumber(state.pluginList.length)} 个内置效果（未检测到本机缓存）`;
-    } else {
-      ui.aboutPlugins.textContent =
-        `${formatNumber(state.pluginList.length)} 个效果 · ${formatNumber(files.size)} 个文件`;
-    }
-    ui.aboutTheme.textContent = state.themeInfo
-      ? `${state.themeInfo.name || state.themeInfo.id || "BAE"} · ${state.themeInfo.light ? "浅色" : "深色"}`
-      : "无法读取当前 BAE 主题";
     ui.aboutDataPath.textContent = `用户词典：${state.userPath}`;
     renderUpdateUi();
   }
@@ -6254,6 +6000,7 @@
   // ----------------------------------------------------------------- events
 
   function bindEvents() {
+    if (ui.toastConfirmBtn) ui.toastConfirmBtn.addEventListener("click", hideToast);
     for (const button of document.querySelectorAll(".nav-item[data-page]")) {
       button.addEventListener("click", () => navigate(button.dataset.page));
     }
@@ -6265,9 +6012,6 @@
     if (ui.aboutBaeBtn) {
       ui.aboutBaeBtn.addEventListener("click", () => openFixedExternal(BAE_REPO_URL, "BAE 仓库"));
     }
-    if (ui.aboutDictionaryRepoBtn) {
-      ui.aboutDictionaryRepoBtn.addEventListener("click", () => openFixedExternal(DICTIONARY_REPO_URL, "翻译词库仓库"));
-    }
     if (ui.downloadOnlineDictBtn) {
       ui.downloadOnlineDictBtn.addEventListener("click", () => {
         if (state.page === "names" || state.page === "parameters") {
@@ -6276,6 +6020,9 @@
           });
         }
       });
+    }
+    if (ui.restoreDeletedDictBtn) {
+      ui.restoreDeletedDictBtn.addEventListener("click", restoreAllDeletedBuiltins);
     }
     if (ui.updateCheckBtn) {
       ui.updateCheckBtn.addEventListener("click", () => {
@@ -6291,10 +6038,6 @@
         });
       });
     }
-    if (ui.githubNetworkSaveBtn) {
-      ui.githubNetworkSaveBtn.addEventListener("click", () => saveGithubNetworkSettings());
-    }
-
     ui.dictSearch.addEventListener("input", () => {
       clearTimeout(state.searchTimer);
       state.searchTimer = setTimeout(() => {
@@ -6605,10 +6348,11 @@
       state.categoriesPath = path.join(state.dataDir, "categories.json");
       state.settingsPath = path.join(state.dataDir, "settings.json");
       state.apiPath = path.join(state.dataDir, "api.json");
-      state.githubConfigPath = path.join(state.dataDir, "github.json");
       state.githubMetaPath = path.join(state.dataDir, "online-dictionaries.json");
       state.updateDir = path.join(state.dataDir, "updates");
       state.updateStatusPath = path.join(state.updateDir, "update-status.json");
+      state.updateCachePath = path.join(state.dataDir, "update-cache.json");
+      state.updateRequestPath = path.join(state.dataDir, "update-request.json");
       state.captureMarker = path.join(state.dataDir, "capture.enabled");
       state.capturePath = path.join(state.dataDir, "capture.jsonl");
       state.captureInventoryPath = path.join(state.dataDir, "capture-inventory.json");
@@ -6618,7 +6362,7 @@
       fs.mkdirSync(state.dataDir, { recursive: true });
       loadCaptureExcluded();
       loadBuiltin();
-      loadGithubConfig();
+      loadOnlineMetadata();
     } catch (error) {
       fatal(`词典编辑器无法启动：${error.message}`);
       return;
@@ -6626,12 +6370,14 @@
     loadUser();
     loadApi();
     loadUpdateStatus();
+    loadUpdateCache();
     rebuildModel();
     state.savedJson = JSON.stringify(normalizeCurrentUser());
     ui.aboutVersion.textContent = VERSION;
     ui.aboutDataPath.textContent = `用户词典：${state.userPath}`;
     ui.sidePath.textContent = state.dataDir;
     bindEvents();
+    consumeUpdateRequest();
     refreshCapture({ render: false });
     renderCurrentPage();
     if (state.userInvalid) {
@@ -6642,7 +6388,11 @@
     // The AEX scan cache is very large. A native helper extracts its compact
     // index off the UI thread while the editor is already usable.
     ensurePluginsLoaded();
-    scheduleAutoUpdateCheck();
+    setInterval(() => {
+      loadUpdateCache();
+      if (state.page === "about") renderUpdateUi();
+    }, 3000);
+    setInterval(consumeUpdateRequest, 1200);
     startCapturePolling();
     setInterval(applyHostTheme, 900);
   }

@@ -51,6 +51,7 @@ def copy_release_payload(payload: Path) -> Path:
         "editor.html",
         "editor.js",
         "editor.css",
+        "network.js",
         "update.ps1",
         "dictionary/builtin.json",
         "dictionary/builtin-controls.json",
@@ -121,7 +122,7 @@ def main() -> int:
         if zf.testzip() is not None:
             raise RuntimeError("installed ZIP failed its CRC check")
         entry_count = len(zf.infolist())
-    if len(bundle_files) != 19 or len(all_files) != 25 or entry_count != len(all_files):
+    if len(bundle_files) != 20 or len(all_files) != 26 or entry_count != len(all_files):
         raise RuntimeError(
             f"unexpected release counts: extension={len(bundle_files)}, release={len(all_files)}, zip={entry_count}"
         )

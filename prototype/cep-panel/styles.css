@@ -31,6 +31,10 @@ body {
   user-select: none;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 body {
   overflow-y: auto;
 }
@@ -206,6 +210,45 @@ body::-webkit-scrollbar-thumb {
 
 body[data-compatibility="checking"] .cep-version {
   color: var(--bae-text-dim);
+}
+
+body.has-update .cep-version {
+  visibility: hidden;
+}
+
+.update-control {
+  position: absolute;
+  top: 3px;
+  right: 5px;
+  z-index: 2;
+  width: 48px;
+  height: 24px;
+  margin: 0;
+  padding: 0 4px;
+  gap: 3px;
+  border: 1px solid var(--bae-accent-fill-hover);
+  border-radius: 6px;
+  background: linear-gradient(180deg, var(--bae-accent-fill-hover), var(--bae-accent-fill));
+  color: var(--bae-on-accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.update-control svg {
+  display: block;
+  flex: 0 0 auto;
+}
+
+.update-control:hover:not(:disabled) {
+  background: linear-gradient(180deg, var(--bae-accent-hover), var(--bae-accent-fill-hover));
+  color: var(--bae-on-accent);
+}
+
+.update-control:focus-visible {
+  outline: 2px solid var(--bae-accent);
+  outline-offset: 1px;
 }
 
 body[data-compatibility="partial"] .cep-version,

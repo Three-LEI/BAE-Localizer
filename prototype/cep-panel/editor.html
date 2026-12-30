@@ -82,7 +82,7 @@
               <button id="viewTextBtn" class="segment" type="button" aria-pressed="false">文本编辑</button>
             </div>
             <button id="downloadOnlineDictBtn" class="btn btn-accent online-dict-btn" type="button" title="从 GitHub 下载在线名称字典并更新名称词条">下载在线名称字典</button>
-            <span id="onlineDictStatus" class="inline-status" role="status"></span>
+            <button id="restoreDeletedDictBtn" class="btn" type="button" hidden>恢复已删除内置</button>
           </div>
 
           <div id="tableMode" class="dict-workspace">
@@ -221,7 +221,7 @@
               <div class="form-actions">
                 <button id="apiSaveBtn" class="btn btn-primary" type="button">保存配置</button>
                 <button id="apiTestBtn" class="btn" type="button">测试连接</button>
-                <span id="apiStatus" class="inline-status" role="status"></span>
+              <span id="apiStatus" class="inline-status" role="status" hidden></span>
               </div>
             </section>
             <section class="card">
@@ -248,7 +248,7 @@
                 <button id="exportBtn" class="btn btn-primary" type="button">导出文件</button>
                 <button id="openExportDirBtn" class="btn" type="button">打开导出目录</button>
               </div>
-              <p id="exportStatus" class="inline-status" role="status"></p>
+              <p id="exportStatus" class="inline-status" role="status" hidden></p>
               <p class="path-line" id="exportPath"></p>
             </section>
             <section class="card">
@@ -263,7 +263,7 @@
               </div>
               <p class="field-note">也可以选择其他位置的文件：</p>
               <input id="importFileInput" class="file-input" type="file" accept=".json,.txt,.tsv">
-              <p id="importStatus" class="inline-status" role="status"></p>
+              <p id="importStatus" class="inline-status" role="status" hidden></p>
             </section>
           </div>
           <section class="card">
@@ -283,51 +283,33 @@ C:分组 key=中文</pre></div>
           <div class="two-column about-columns">
             <section class="card about-card">
               <div class="card-head"><div class="head-primary"><strong>BAE插件汉化</strong><span class="head-meta">BetterEffects 界面词典扩展</span></div></div>
-              <p class="about-lead">一个本地运行、跟随 BAE 主题的界面词典工具。它只改 BAE 界面显示，不修改 BAE 安装、工程文件或插件。</p>
-              <p class="body-copy">名称字典负责效果与插件分组名称；公共参数字典收录参数标签、按钮标题和下拉项的共同词义；歧义字典按插件覆盖与公共词义不同的特殊用法。</p>
-          <p class="body-copy">当前版本：<strong id="aboutVersion">0.0.15</strong>　Hook ABI：<strong>7</strong></p>
-              <p class="body-copy">主面板：名称与参数实时切换、词典编辑器、自定义快捷键。</p>
+              <p class="about-lead">本地运行的界面词典工具，不修改 BAE 安装、工程或插件。</p>
+              <p class="body-copy">当前版本：<strong id="aboutVersion">0.0.16</strong>　Hook ABI：<strong>7</strong></p>
             </section>
             <section class="card about-card">
-              <div class="card-head"><div class="head-primary"><strong>数据与状态</strong></div></div>
+              <div class="card-head"><div class="head-primary"><strong>数据</strong></div></div>
               <dl class="about-stats">
                 <dt>名称词条</dt><dd id="aboutNames">—</dd>
                 <dt>公共参数</dt><dd id="aboutParameters">—</dd>
                 <dt>歧义参数</dt><dd id="aboutAmbiguous">—</dd>
                 <dt>用户自定义</dt><dd id="aboutUserCount">—</dd>
-                <dt>检测到插件</dt><dd id="aboutPlugins">—</dd>
-                <dt>当前主题</dt><dd id="aboutTheme">—</dd>
               </dl>
               <p class="path-line" id="aboutDataPath"></p>
               <p class="body-copy">快捷键：<code>Ctrl+S</code> 保存，<code>Ctrl+F</code> 搜索，<code>Ctrl+1…7</code> 切换页面。</p>
             </section>
           </div>
-          <section class="card about-card about-links-card">
-            <div class="card-head"><div class="head-primary"><strong>链接、网络与更新</strong><span class="head-meta">GitHub 开源仓库</span></div></div>
+          <section id="updateSection" class="card about-card about-links-card">
+            <div class="card-head"><div class="head-primary"><strong>链接与更新</strong></div></div>
             <div class="about-link-row">
               <button id="aboutProjectBtn" class="btn btn-accent" type="button">项目 GitHub 仓库</button>
               <button id="aboutBaeBtn" class="btn" type="button">BAE（BetterEffects）仓库</button>
-              <button id="aboutDictionaryRepoBtn" class="btn" type="button">翻译词库仓库</button>
             </div>
-            <p class="body-copy">本项目以 Apache-2.0 许可证开源。更新通过 GitHub Releases 获取，下载后校验 SHA-256，并在 BAE 完全退出后替换扩展、重新启动 BAE。</p>
             <div class="about-update-head"><strong>应用更新</strong><span id="updateCurrentVersion" class="head-meta">当前版本 —</span></div>
             <div class="form-actions about-update-actions">
               <button id="updateCheckBtn" class="btn btn-accent" type="button">检查更新</button>
               <button id="updateInstallBtn" class="btn btn-primary" type="button" disabled>下载并安装更新</button>
-              <span id="updateStatus" class="inline-status" role="status">尚未检查更新。</span>
             </div>
-            <p class="field-note" id="updateNotes" hidden></p>
-            <div class="about-network">
-              <label class="field" for="githubProxyInput">
-                <span class="field-label">GitHub 代理 <span class="field-hint">HTTP/HTTPS 代理；留空时尝试环境变量和 Windows 系统代理</span></span>
-                <input id="githubProxyInput" class="input" type="text" spellcheck="false" autocomplete="off" placeholder="例如 http://127.0.0.1:7890">
-              </label>
-              <label class="toggle-inline about-auto-check"><input id="githubAutoCheck" type="checkbox"> 启动编辑器时检查更新</label>
-              <div class="form-actions">
-                <button id="githubNetworkSaveBtn" class="btn" type="button">保存网络设置</button>
-                <span id="githubNetworkStatus" class="inline-status" role="status"></span>
-              </div>
-            </div>
+            <p class="field-note">仅发现新版本时显示“更新”按钮。</p>
           </section>
         </section>
       </div>
@@ -389,8 +371,21 @@ C:分组 key=中文</pre></div>
     </div>
   </div>
 
-  <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="editor-core.js"></script>
+<div id="toast" class="toast" role="status" aria-live="polite" aria-hidden="true">
+  <div class="toast-card">
+    <span id="toastIcon" class="toast-icon" aria-hidden="true">i</span>
+    <div class="toast-content">
+      <div id="toastMessage" class="toast-message"></div>
+      <div class="toast-actions">
+        <span id="toastCountdown" class="toast-countdown">5 秒后关闭</span>
+        <button id="toastConfirmBtn" class="toast-confirm" type="button">确认</button>
+      </div>
+    </div>
+    <div class="toast-progress" aria-hidden="true"><div id="toastProgressBar" class="toast-progress-bar"></div></div>
+  </div>
+</div>
+<script src="network.js"></script>
+<script src="editor-core.js"></script>
   <script src="editor.js"></script>
 </body>
 </html>
