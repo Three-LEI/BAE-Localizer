@@ -154,7 +154,7 @@
           return;
         }
         const headers = {
-          "User-Agent": "BAEPluginLocalizer/0.0.17",
+          "User-Agent": "BAEPluginLocalizer/0.0.18",
           Accept: opts.accept || "application/json",
           Connection: "close",
         };
@@ -298,7 +298,8 @@
 
   async function checkForUpdate(currentVersion) {
     const sources = updateManifestSources();
-    let lastError = null;
+    const available = [];
+    const errors = [];
     for (const source of sources) {
       try {
         const response = await requestBuffer(source.url, {
@@ -314,17 +315,33 @@
           throw new Error("更新清单不是有效 JSON");
         }
         const manifest = parseUpdateManifest(parsed);
-        return {
+        available.push({
           manifest,
           source: source.label,
           sourceUrl: source.url,
-          available: isNewerVersion(manifest.version, currentVersion),
-        };
+        });
       } catch (error) {
-        lastError = error;
+        errors.push(`${source.label}：${error.message || error}`);
       }
     }
-    throw lastError || new Error("没有可用的更新检查线路");
+    if (!available.length) {
+      throw new Error(
+        `所有更新检查线路均失败${errors.length ? `（${errors.join("；")}）` : ""}`
+      );
+    }
+    // GitHub Raw and CDN caches can briefly serve an older manifest after a
+    // release. Query all approved mirrors and use the highest valid version,
+    // while keeping direct GitHub as the tie-breaker because it is first.
+    let best = available[0];
+    for (const candidate of available.slice(1)) {
+      if (compareVersions(candidate.manifest.version, best.manifest.version) > 0) {
+        best = candidate;
+      }
+    }
+    return {
+      ...best,
+      available: isNewerVersion(best.manifest.version, currentVersion),
+    };
   }
 
   async function fetchReleaseAsset(manifest, customSources) {

@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "version": "0.0.17",
-  "tag": "v0.0.17",
-  "asset": "BAE-Localizer-0.0.17.zip",
-  "size": 1951077,
-  "sha256": "3a45fbffbef84103de724284477cdcfaec90c1dadd108a881096dc10a51e9d61",
-  "published_at": "2026-12-30T18:29:23Z",
+  "version": "0.0.18",
+  "tag": "v0.0.18",
+  "asset": "BAE-Localizer-0.0.18.zip",
+  "size": 1951344,
+  "sha256": "ebac116f54410f56874adc999b943346deb4e122b7f101ed1a10ef2f170a7afe",
+  "published_at": "2026-12-30T18:31:49Z",
   "notes": "自动捕获直接过滤并移除“仅显示已有译文”；名称/参数/歧义支持手动新增与列表选择；清理遗留公共参数；修复保存后按钮状态。"
 }

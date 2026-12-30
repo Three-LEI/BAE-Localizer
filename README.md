@@ -40,7 +40,7 @@
 
 - 主面板启动后检查仓库 main 分支的 `update.json`；成功检查后 24 小时内不重复，失败后 1 小时再试。只有清单版本高于当前版本时才显示“更新”按钮，点击后写入请求并打开或聚焦编辑器“关于”页。
 - 只接受比当前版本更高的严格 `x.y.z` 版本，资产名固定为 `BAE-Localizer-<版本>.zip`。
-- 更新清单按 GitHub Raw 直连、gh-proxy.com、ghproxy.net、jsDelivr 顺序获取；清单提供版本、标签、资产名、大小、SHA-256 和说明。更新包按 GitHub Release 直连、gh-proxy.com、ghproxy.net 顺序下载；大小或 SHA-256 不符直接拒绝。
+- 更新清单会查询 GitHub Raw 直连、gh-proxy.com、ghproxy.net、jsDelivr 并选择版本最高的有效项，避免 Raw/CDN 在发布后短时间缓存旧清单；清单提供版本、标签、资产名、大小、SHA-256 和说明。更新包按 GitHub Release 直连、gh-proxy.com、ghproxy.net 顺序下载；大小或 SHA-256 不符直接拒绝。
 - 下载 ZIP 与本项目自带的 `update.ps1` 都会复制到用户数据目录的 `updates/` 暂存；**不执行下载包里的脚本**。
 - 校验通过后，安装器等待所有使用同一 `bae.exe` 的 BAE 实例退出（最长 15 分钟，不强制结束），等待 CEP/助手释放文件，再把旧扩展移入 `updates/backups/`，把新扩展移入原目录。切换失败会回滚；成功后保留原命令行参数重新启动 BAE（因此会重新打开原来的工程）。
 - 安装器只解压 ZIP 中的 `local.bae.localizer/` 子树，拒绝路径穿越、绝对路径、反斜杠、盘符、ADS、控制字符、保留设备名、重复条目和超限条目，并检查 `ExtensionBundleId`、三个 Extension 版本与 `ExtensionBundleVersion`。
@@ -54,7 +54,7 @@
 
 ## 在线词典与下载线路
 
-- 项目随包内置的名称/参数词库由最新的 `ZyName.json` 和 `Replace_Map.json` 生成：名称 1,439 条、公共参数 **14,943 条**（全部有中文译文）分别纳入对应层，另保留从 BAE AEX 缓存汇总的 37,180 条身份词条与 8,727 条上下文控件映射用于运行时回退。0.0.17 起不再把 4,191 条缓存专属的遗留自译/未翻译标签并入公共参数层。内置词库嵌入在 Hook DLL 中，随版本发布更新。
+- 项目随包内置的名称/参数词库由最新的 `ZyName.json` 和 `Replace_Map.json` 生成：名称 1,439 条、公共参数 **14,943 条**（全部有中文译文）分别纳入对应层，另保留从 BAE AEX 缓存汇总的 37,180 条身份词条与 8,727 条上下文控件映射用于运行时回退。0.0.18 起不再把 4,191 条缓存专属的遗留自译/未翻译标签并入公共参数层。内置词库嵌入在 Hook DLL 中，随版本发布更新。
 - 在名称字典或参数字典页点击“下载在线……字典”时，从词库仓库的 `main` 分支下载并解析；名称键匹配为名称/分组，参数键写入公共参数层。若会覆盖已有译文，或同时会保存其他未保存草稿，会先确认。
 - 下载记录在 `online-dictionaries.json`（来源 URL、实际使用线路、SHA-256、时间、条数、新增/更新/未变化数量）。
 - 在线字典按 GitHub Raw 直连、gh-proxy.com、ghproxy.net、jsDelivr 顺序下载；直连超时或失败后自动切换，全部失败时给出各线路的错误。下载不会悄悄恢复已被用户明确删除的内置词条。
@@ -80,7 +80,7 @@
 
 ## 自动捕获筛选
 
-- 自动捕获始终只显示当前名称/公共/歧义字典都还没有译文的候选；检查按原文与效果身份跨越三个字典去重，而不只查同层同身份。0.0.17 已移除“仅显示已有译文”复选框、查看已译列表模式及其状态逻辑。
+- 自动捕获始终只显示当前名称/公共/歧义字典都还没有译文的候选；检查按原文与效果身份跨越三个字典去重，而不只查同层同身份。0.0.18 已移除“仅显示已有译文”复选框、查看已译列表模式及其状态逻辑。
 - 批量“接口翻译所选”只处理勾选、未翻译且译文草稿为空的捕获条目；成功后保留勾选；不会覆盖已有词典译文。
 - 被用户删除的内置词条不再算已有译文；要让它继续隐藏，可保持删除遮罩，或为它写入新的用户译文/恢复内置。
 - 要修改已有译文，请到对应字典页搜索原文；手动新增与遗留公共参数清理见上方功能说明。
@@ -110,7 +110,7 @@ Copy-Item _cargo-target\helper\release\bae-localizer-bridge.exe prototype\cep-pa
 # 3. 测试与打包
 node prototype\tools\test_editor_core.js
 node prototype\tools\test_network.js
-python prototype\tools\package_cep.py --version 0.0.17
+python prototype\tools\package_cep.py --version 0.0.18
 ```
 
 - `prototype/cep-panel/bin/` 的二进制是构建产物，不提交到 Git；安装包由打包脚本生成到 `dist/`。
