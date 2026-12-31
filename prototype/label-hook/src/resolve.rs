@@ -42,13 +42,10 @@ const EFFECT_NAME_PATTERNS: &[&str] = &[
      4C 8B 3D ?? ?? ?? ?? 48 C1 E0 03 4C 8D 24 C0 49 39 77 18 75 ??",
 ];
 
+// Latest supported BAE only. registries::param_label resolves its registry
+// entry through the renderer helper before scanning the id list; the entry
+// grows by `add rdx, 0x10` and retains the same argument registers and ABI.
 const PARAM_LABEL_PATTERNS: &[&str] = &[
-    "41 57 41 56 56 57 53 48 83 EC 30 4C 89 CF 48 89 CE 8A 05 ?? ?? ?? ?? \
-     3C 01 0F 85 ?? ?? ?? ?? 4C 89 C3 49 89 D6 E8 ?? ?? ?? ?? 48 85 C0 0F 84 ?? ?? ?? ?? \
-     4C 8D 7C 24 20 49 89 07 49 89 57 08 48 89 D1 4C 89 F2 49 89 D8",
-    // 0.2.12: registries::param_label now resolves its registry entry through
-    // the renderer helper before scanning the id list; the entry grows by
-    // `add rdx, 0x10` and retains the same argument registers and ABI.
     "41 57 41 56 56 57 53 48 83 ec ?? 4c 89 cf 48 89 ce 8a 05 ?? ?? ?? ?? \
      3c 01 0f 85 ?? ?? ?? ?? 4c 89 c3 49 89 d6 e8 ?? ?? ?? ?? 48 85 c0 \
      0f 84 ?? ?? ?? ?? 4c 8d 7c 24 ?? 49 89 07 49 89 57 08 48 83 c2 10 \
@@ -86,30 +83,11 @@ const INSTANCE_CONTROLS_PATTERNS: &[&str] = &[
      E8 ?? ?? ?? ?? 48 8B 06 48 83 F8 FF 0F 84 ?? ?? ?? ??",
 ];
 
-// Effects & Presets panel: the trait method `ui(&mut self, ui, cx)` is the
-// scope inside which effect rows and their group headers are built. Stack
-// sizes and allocation registers differ between builds. The first shape
-// covers 0.2.7/0.2.10. The second is the 0.2.11 shape: EffectsPanel grew its
-// per-query fold state and the search field moved into a helper, so the entry
-// saves the panel context in r12 and reaches the expanded-state fields at
-// different offsets. The third is the 0.2.12 shape: the same r12 setup and
-// field reads remain, while the stack frame and saved rsp slots move
-// (0x4d8 -> 0x4e8, saved arguments shift by 0x10). All patterns pin the same
-// three-argument entry ABI and each has one unique function start in its build.
+// Latest supported BAE only. Effects & Presets panel `ui(&mut self, ui, cx)`:
+// `listed()` owns the prepared effect-row cache and the browser's `found`
+// search state. The method saves r8 (cx) before entering `navigate()`; pin
+// that three-argument entry ABI and the first field checks.
 const BROWSER_UI_PATTERNS: &[&str] = &[
-    "41 57 41 56 41 55 41 54 56 57 55 53 48 81 EC ?? ?? 00 00 \
-     4C 89 44 24 58 48 89 D3 49 89 ?? 4C 8B ?? 30 49 83 ?? FF",
-    "41 57 41 56 41 55 41 54 56 57 55 53 48 81 EC ?? ?? 00 00 \
-     4D 89 C4 48 89 D3 48 89 CD 48 8B 79 ?? 48 83 FF FF \
-     4C 89 44 24 ?? 48 89 54 24 ?? 48 89 4C 24 ??",
-    "41 57 41 56 41 55 41 54 56 57 55 53 48 81 ec ?? ?? ?? ?? \
-     4c 89 44 24 ?? 48 89 d3 49 89 cc 4c 8b 71 48 49 83 fe ff \
-     48 89 54 24 ?? 48 89 4c 24 ?? 0f 84 ?? ?? ?? ?? \
-     49 8b 44 24 40 48 85 c0 0f 84 ?? ?? ?? ?? 4c 89 e1 4d 8b 64 24 38 48 c1 e0 04",
-    // 0.2.13: `listed()` now owns the prepared effect-row cache and the
-    // browser's `found` search state, which changes field offsets and the
-    // prologue register assignment. The method still saves r8 (cx) before
-    // entering `navigate()`; pin that entry ABI and the first field checks.
     "41 57 41 56 41 55 41 54 56 57 55 53 48 81 ec ?? ?? 00 00 \
      4d 89 c5 48 89 d3 49 89 cf 48 8b b9 ?? ?? 00 00 48 83 ff ff \
      4c 89 44 24 ?? 48 89 94 24 ?? 00 00 00 48 89 4c 24 ?? 0f 84 ?? ?? ?? ??",
@@ -120,20 +98,17 @@ const BROWSER_UI_PATTERNS: &[&str] = &[
 // takes the iterator state in rdx; the signature pins that layout. The
 // built-in AE-directory iterator has a different prologue, so this only marks
 // plug-in rows and cannot override BAE's own directory effect names.
+// Latest supported BAE only. The plugin-row iterator calls the shared row
+// builder and saves the iterator state in rdi. It consumes 0x48-byte registry
+// entries and writes a Row through the hidden sret pointer (rcx), which is the
+// ABI this hook relies on.
 const BROWSER_ROWS_PATTERNS: &[&str] = &[
-    "41 57 41 56 41 55 41 54 56 57 55 53 48 81 EC E8 00 00 00 \
-     48 89 D6 48 89 4C 24 28 48 8B 0A 4C 8B 62 08 48 8B 5A 10 \
-     48 8D 3D ?? ?? ?? ?? 48 89 5C 24 20 4C 39 E1 0F 84 ?? ?? ?? ??",
-    // 0.2.13: the plugin-row iterator now also calls the shared row builder,
-    // so its stack frame shrinks and it saves the iterator state in rdi.
-    // It still consumes 0x48-byte registry entries and writes a Row through
-    // the hidden sret pointer (rcx), which is the ABI this hook relies on.
     "41 57 41 56 41 55 41 54 56 57 55 53 48 83 ec ?? \
      48 89 d7 48 89 ce 48 8b 0a 4c 8b 6a 08 48 8b 5a 10 \
      4c 39 e9 74 ?? 48 8d 69 48 48 89 2f",
 ];
 
-// 0.2.13 `effects::browser::listed()` whose returned `Arc<[Row]>` is cached in
+// Latest supported BAE `effects::browser::listed()`. Its returned `Arc<[Row]>` is cached in
 // a thread-local keyed by the registry generation and host language. The long
 // prologue and per-frame lookup distinguish it from the older browser entry and
 // the effect-row iterator. The final part pins the native-TLS lookup used to
@@ -161,9 +136,9 @@ const UI_TR_PATTERNS: &[&str] = &[
 // its built rows, including their localized labels, in a `RowsCache`. That
 // cache notices project/session/view changes but not our out-of-process
 // dictionary switches, so this entry lets the Hook make it stale without
-// reading any private field. The stack size is wildcarded because it differs
-// between the 0.2.7/0.2.10/0.2.11 builds; the register setup and the first
-// reference-count operation are one unique function start in each of them.
+// reading any private field. The stack size is wildcarded; the register setup
+// and the first reference-count operation are one unique function start in the
+// latest supported build.
 const TIMELINE_UI_PATTERNS: &[&str] = &[
     "41 57 41 56 41 55 41 54 56 57 55 53 48 81 EC ?? ?? 00 00 \
      4C 89 C7 49 89 D7 48 89 CB 49 8B 48 28 E8 ?? ?? ?? ?? \
@@ -181,22 +156,6 @@ const TIMELINE_TOGGLE_PATTERNS: &[&str] = &[
      48 85 F6",
 ];
 
-// `TimelinePanel::open_all(&mut self, stage, layer, id, open)`. 0.2.12
-// inlines the tiny private `toggle`, so it has no callable function start.
-// This method remains out of line: with a non-row id it only adds or removes
-// that id in the expanded set after building the (here empty) property tree
-// of the pseudo-root path. It gives the same cache invalidation without
-// touching the private HashSet layout. The stack-read argument and frame
-// size are wildcarded; the repository and saved-argument layout is pinned.
-const TIMELINE_OPEN_ALL_PATTERNS: &[&str] = &[
-    "41 57 41 56 41 55 41 54 56 57 53 48 81 ec ?? ?? ?? ?? \
-     4d 89 cf 4c 89 c3 48 89 ce 48 8b bc 24 ?? ?? ?? ?? \
-     48 8d 4c 24 ?? e8 ?? ?? ?? ?? 48 3b 7b 08 75 ?? \
-     48 8b 13 48 83 c2 10 4c 89 f9 49 89 f8 e8 ?? ?? ?? ?? \
-     85 c0 74 ?? 48 8b 4c 24 ?? 48 8b 54 24 ?? 4d 89 f8 49 89 f9 \
-     e8 ?? ?? ?? ?? 48 85 ff",
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Resolution {
     pub effect_name: Option<usize>,
@@ -211,7 +170,6 @@ pub struct Resolution {
     pub ui_tr: Option<usize>,
     pub timeline_ui: Option<usize>,
     pub timeline_toggle: Option<usize>,
-    pub timeline_open_all: Option<usize>,
     pub errors: u32,
 }
 
@@ -411,7 +369,6 @@ pub unsafe fn resolve(base: *const u8) -> Resolution {
         ui_tr: None,
         timeline_ui: None,
         timeline_toggle: None,
-        timeline_open_all: None,
         errors: RESOLVE_IMAGE_ERROR,
     };
     if base.is_null() {
@@ -457,19 +414,14 @@ pub unsafe fn resolve(base: *const u8) -> Resolution {
     result.instance_controls =
         resolve_one(INSTANCE_CONTROLS_PATTERNS, &sections, base, table, true);
     result.browser_ui = resolve_one(BROWSER_UI_PATTERNS, &sections, base, table, true);
-    // Only the 0.2.13-shaped browser caches translated rows under the host
-    // language. Older builds rebuild rows each frame, so flipping the host
-    // language there would be an unnecessary visual change.
-    let cached_browser_ui = resolve_one(&BROWSER_UI_PATTERNS[3..], &sections, base, table, true);
-    result.browser_cache_refresh =
-        cached_browser_ui.is_some() && cached_browser_ui == result.browser_ui;
+    // The latest supported browser caches translated rows under the host
+    // language, so the browser UI hook always enables direct cache refresh.
+    result.browser_cache_refresh = result.browser_ui.is_some();
     result.browser_rows = resolve_one(BROWSER_ROWS_PATTERNS, &sections, base, table, true);
     result.browser_listed = resolve_one(BROWSER_LISTED_PATTERNS, &sections, base, table, true);
     result.ui_tr = resolve_one(UI_TR_PATTERNS, &sections, base, table, true);
     result.timeline_ui = resolve_one(TIMELINE_UI_PATTERNS, &sections, base, table, true);
     result.timeline_toggle = resolve_one(TIMELINE_TOGGLE_PATTERNS, &sections, base, table, true);
-    result.timeline_open_all =
-        resolve_one(TIMELINE_OPEN_ALL_PATTERNS, &sections, base, table, true);
     result.errors = 0;
     if result.effect_name.is_none() {
         result.errors |= RESOLVE_EFFECT_MISSING;
@@ -501,10 +453,7 @@ pub unsafe fn resolve(base: *const u8) -> Resolution {
     if result.timeline_ui.is_none() {
         result.errors |= RESOLVE_TIMELINE_UI_MISSING;
     }
-    // 0.2.12 inlined `toggle`. `open_all` is an equivalent cache invalidation
-    // path for the timeline hook, so only report a missing toggle when neither
-    // helper is available.
-    if result.timeline_toggle.is_none() && result.timeline_open_all.is_none() {
+    if result.timeline_toggle.is_none() {
         result.errors |= RESOLVE_TIMELINE_TOGGLE_MISSING;
     }
     result
@@ -515,24 +464,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn patterns_contain_fixed_anchors_and_wildcards() {
+    fn latest_patterns_contain_fixed_anchors_and_wildcards() {
         let pattern = parse_pattern(EFFECT_NAME_PATTERNS[0]).unwrap();
         assert_eq!(pattern.len(), 72);
         assert!(pattern.iter().any(Option::is_none));
-        assert_eq!(parse_pattern(PARAM_LABEL_PATTERNS[0]).unwrap().len(), 72);
-        assert_eq!(parse_pattern(PARAM_LABEL_PATTERNS[1]).unwrap().len(), 97);
+        // Only the latest supported BAE shape is kept in each array.
+        assert_eq!(PARAM_LABEL_PATTERNS.len(), 1);
+        assert_eq!(BROWSER_UI_PATTERNS.len(), 1);
+        assert_eq!(BROWSER_ROWS_PATTERNS.len(), 1);
+        assert_eq!(parse_pattern(PARAM_LABEL_PATTERNS[0]).unwrap().len(), 97);
         assert_eq!(parse_pattern(POPUP_ITEMS_PATTERNS[0]).unwrap().len(), 100);
         assert_eq!(parse_pattern(REGISTERED_PATTERNS[0]).unwrap().len(), 53);
         assert_eq!(parse_pattern(INSTANCE_CONTROLS_PATTERNS[0]).unwrap().len(), 88);
-        assert_eq!(parse_pattern(BROWSER_UI_PATTERNS[0]).unwrap().len(), 38);
-        assert_eq!(parse_pattern(BROWSER_UI_PATTERNS[1]).unwrap().len(), 51);
-        assert_eq!(parse_pattern(BROWSER_UI_PATTERNS[2]).unwrap().len(), 80);
-        assert_eq!(parse_pattern(BROWSER_ROWS_PATTERNS[0]).unwrap().len(), 59);
+        assert_eq!(parse_pattern(BROWSER_UI_PATTERNS[0]).unwrap().len(), 63);
+        assert_eq!(parse_pattern(BROWSER_ROWS_PATTERNS[0]).unwrap().len(), 45);
         assert_eq!(parse_pattern(BROWSER_LISTED_PATTERNS[0]).unwrap().len(), 102);
         assert_eq!(parse_pattern(UI_TR_PATTERNS[0]).unwrap().len(), 44);
         assert_eq!(parse_pattern(TIMELINE_UI_PATTERNS[0]).unwrap().len(), 49);
         assert_eq!(parse_pattern(TIMELINE_TOGGLE_PATTERNS[0]).unwrap().len(), 40);
-        assert_eq!(parse_pattern(TIMELINE_OPEN_ALL_PATTERNS[0]).unwrap().len(), 97);
         assert_eq!(find_candidates(&[0, 1, 2, 3], &[Some(2), Some(1)]), Vec::<usize>::new());
     }
 

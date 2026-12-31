@@ -10,6 +10,7 @@
 - **主面板**：参数开关、名称开关、词典编辑器、自定义快捷键、GitHub 图标与版本号。仅在发现新版本时，右侧显示带下载箭头 SVG 的“更新”按钮；平时隐藏。开关即时生效，状态保存在用户配置目录。
 - **三层词典**：效果/分组名称、公共参数（含按钮标题与下拉项）、按插件/效果限定的歧义参数。Hook 运行时先查歧义层，再查公共层和内置层。
 - **词典编辑器**：名称 / 参数 / 歧义字典的虚拟表格、搜索、筛选、表格与多行文本编辑、JSON/文本导入导出。名称最多按 match_name 与分组 key 唯一确定。
+- **大词典性能（0.0.21）**：查询与模型使用 Map/Set 索引，切页复用模型并缓存搜索文本，未保存状态按修订号缓存判断；输入译文只更新当前词条。隔离压力测试在 10 万名称／参数规模下页面切换约 3–4ms，首次搜索约 48–49ms、缓存后约 9–11ms。
 - **全量自动捕获**：从 BAE 的 AEX 扫描缓存提取全部已扫描插件的名称、参数、下拉项和按钮；实时捕获补充 BAE 实际展示的新词条。支持整行勾选、批量接口翻译、删除/恢复。
 - **三字典去重捕获**：自动捕获按名称、公共参数、歧义三个字典统一去重；任一字典已有中文译文的原文/效果身份会直接过滤，只显示未翻译项，不再提供“仅显示已有译文”复选框。
 - **手动新增词条**：名称、公共参数、歧义字典工具栏均可手动新增。弹窗按页面填写身份键或原文、可选显示原文及中文译文，中文译文必填；新增弹窗不再显示或写入英文译文字段。match_name、分组 key 和参数 source 旁都有“选择…”按钮，可搜索本机效果、已有分组、现有公共参数或自动捕获待翻译项，避免手写内部身份出错；选择器搜索框已收紧上下空白，精确匹配仍排在前面。新增先进入草稿并自动选中，保存后生效；同身份已有词条会直接定位，不覆盖。
@@ -21,12 +22,17 @@
 - **在线词典**：名称/参数页可分别从 [BCCandSapphireTranslation](https://github.com/Three-LEI/BCCandSapphireTranslation) 下载 `ZyName.json` 和 `Replace_Map.json`，直连超时后自动改用 gh-proxy.com、ghproxy.net 或 jsDelivr，解析后并入用户词典；原始 JSON 仍以该仓库为准。
 - **应用更新**：外部主面板自动检查更新清单，只有发现新版本才显示“更新”按钮并打开编辑器“关于”页；下载优先直连 GitHub Release，失败后使用公共镜像，核对资产大小与 SHA-256 后启动独立安装器；等待 BAE 完全退出，备份旧扩展、替换并重新启动 BAE。没有 GitHub 代理输入框，也不需要保存网络设置。
 
-## 当前版本 0.0.20
+## 当前版本 0.0.21
 
-- 修复切换名称汉化时 BAE 0.2.13“效果和预设”出现闪烁、偶发不刷新以及滚动位置跳动的问题：0.0.20 不再临时切换 BAE 全局语言，而是识别 `effects::browser::listed()` 的线程局部行缓存，仅在词典代次或名称开关变化时把该缓存标记为失效，让 BAE 在原宿主语言下重建。名称关闭路径现在也能立即刷新，同一开关下再次保存词典也会刷新；重复应用相同状态不会重建。0.2.12 及更早版本不启用这项 0.2.13 专用缓存 Hook。
-- 手动新增弹窗只保留中文译文输入；效果/参数等选择器搜索框上下边距恢复紧凑。
-- 移除“恢复已删除内置”，改为仅保存前可用的“撤销删除”；保存成功后撤销栈清空，保存后的删除持续生效。
-- 修复歧义字典页在标题切换后仍残留公共参数列表的问题；现在只显示歧义词条。
+- **词典编辑器大词典优化**：
+  - 打开编辑器时不再解析 Hook 专用的 4.5 MB 运行时旧身份回退表，新增精简的 `builtin-editor.json` 供前端使用；
+  - 名称、参数、歧义查询改为 Map/Set 索引；10 万用户参数 + 内置共 114,943 条时，模型重建由 5.27 秒降为约 51ms；10 万用户名称 + 内置共 102,181 条时约 58ms；
+  - 切换名称/参数字典不再每次重新统计未译捕获、重建模型或 `JSON.stringify` 全量词典；无搜索时直接复用模型数组，搜索文本与筛选结果按修订号缓存，捕获未译统计与后台轮询也按修订号/文件代次缓存；
+  - 译文输入只更新当前词条的模型，停顿 180ms 后再做一次精确脏检查；改回内置值仍会恢复“无未保存更改”；
+  - 隔离压力实测：10 万参数（114,943 条）切页最终 3.2–4.4ms，首次搜索 49.1ms（含 37.9ms 建索引）、缓存后 9.1ms；10 万名称（102,181 条）切页 2.9–4.2ms，首次搜索 47.9ms、缓存后 11.1ms；小数据切页 65–118ms → 3–5ms，后台捕获轮询 67–87ms → 3–10ms；输入事件 121ms → 9–13ms。
+- **Hook 只维护最新版 BAE**：0.0.21 只保留 BAE 0.2.13 实际命中的指令特征，移除旧版参数/浏览器/插件行特征以及 0.2.12 的 `TimelinePanel::open_all` 回退和 `PanelContext.stage` 偏移读取。隔离 0.2.13 返回 `status=full`、`resolve_errors=0`，名称开关与语言切换都会使缓存行重建 1,024 行，重复相同状态不重建；隔离 0.2.12 返回 `status=partial`、`resolve_errors=1216`，编辑器仍可打开、保存并保留核心参数/名称汉化，但浏览器名称与时间轴刷新不可用。Hook ABI 仍为 7，升级后须完全退出并重启 BAE。
+- **效果与预设顺序**：切换名称汉化时，BAE 会按当前语言重新排序“效果和预设”列表，因此条目顺序可能变化；这是 BAE 的正常排序表现，本工具不强行固定旧顺序。
+- 0.0.20 的名称切换缓存失效修复（不再临时切换 BAE 全局语言、直接失效 `listed()` 线程行缓存）继续保留；手动新增仅中文译文、保存前撤销删除、歧义页修复也继续有效。
 - 发布包见 [Releases](https://github.com/Three-LEI/BAE-Localizer/releases)，更新清单见 [update.json](update.json)。
 
 ## 安装
@@ -118,13 +124,14 @@ Copy-Item _cargo-target\helper\release\bae-localizer-bridge.exe prototype\cep-pa
 # 3. 测试与打包
 node prototype\tools\test_editor_core.js
 node prototype\tools\test_network.js
-python prototype\tools\package_cep.py --version 0.0.20
+python prototype\tools\package_cep.py --version 0.0.21
 ```
 
 - `prototype/cep-panel/bin/` 的二进制是构建产物，不提交到 Git；安装包由打包脚本生成到 `dist/`。
 - 仓库保留 `prototype/dictionary-sources/` 与已生成的 `prototype/cep-panel/dictionary/builtin*.json`。如要重新生成词库：`python prototype\tools\build_dictionary.py`（需要本机 BAE 的 `aex-plugins.json` AEX 缓存，可用 `--cache`、`--reference`、`--catalog` 指定）。
 - 主题调色板由 `python prototype\tools\build_theme.py --skins <BAE>/assets/skins` 生成；仓库已包含生成的 `bae-skins.js`。
-- `package_cep.py` 生成 20 个扩展文件、26 个交付文件/ ZIP 条目，并校验 ZIP CRC。扩展文件数变化时需要同步调整该脚本中的校验值。
+- `build_dictionary.py` 会写出供 Hook 使用的 `builtin.json`、`builtin-controls.json`，以及供编辑器使用的精简 `builtin-editor.json`。
+- `package_cep.py` 生成 21 个扩展文件、27 个交付文件/ ZIP 条目，并校验 ZIP CRC。扩展文件数变化时需要同步调整该脚本中的校验值。
 - 发布时不要提交 `dist/`、`_cargo-target/`、`BetterEffects-v0.2.7/` 或任何本地用户词典/API 配置。
 
 ## 目录

@@ -87,10 +87,6 @@ type TimelineUiFn = unsafe fn(*mut c_void, *mut c_void, *mut c_void);
 // `TimelinePanel::toggle(&mut self, id: &str)`: rcx is the panel, rdx/r8 are
 // the fat pointer of the reserved refresh id below.
 type TimelineToggleFn = unsafe fn(*mut c_void, &str);
-// 0.2.12 inlined `toggle`. `TimelinePanel::open_all(&mut self, stage, layer,
-// id, open)` kept an out-of-line function start. With the pseudo-root path
-// and a reserved id it adds/removes only that id from the expanded set.
-type TimelineOpenAllFn = unsafe fn(*mut c_void, *const c_void, &PrimPath, &str, bool);
 
 static ORIG_EFFECT_NAME: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static ORIG_PARAM_LABEL: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -103,7 +99,6 @@ static ORIG_BROWSER_LISTED: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mu
 static ORIG_UI_TR: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static ORIG_TIMELINE_UI: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static TIMELINE_TOGGLE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static TIMELINE_OPEN_ALL: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static STATE_BASE: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
 static STARTED: AtomicBool = AtomicBool::new(false);
 static BROWSER_NAMES_READY: AtomicBool = AtomicBool::new(false);
@@ -120,13 +115,6 @@ struct ListedCacheLayout {
     /// Offset of `RefCell<Option<Listed>>` inside the current thread's TLS block.
     cell_offset: usize,
 }
-
-// `PanelContext::stage` is field 5 of the 0.2.12 live panel context (size 72).
-// The offset is read only by the open_all fallback, selected solely when the
-// 0.2.12-only open_all signature matched and `toggle` no longer exists.
-// Unlike the instruction signatures this is not version-agnostic; a future
-// build that inlines toggle again needs a new compatibility review.
-const TIMELINE_PANEL_CONTEXT_STAGE_OFFSET: usize = 0x18;
 
 static DICTIONARY: OnceLock<RwLock<Arc<Dictionary>>> = OnceLock::new();
 static DICTIONARY_GENERATION: AtomicU32 = AtomicU32::new(u32::MAX);
@@ -1520,9 +1508,8 @@ fn timeline_refresh_toggle(
 /// this hook the timeline keeps the old language until rows happen to be
 /// rebuilt. Before the timeline's next frame, toggle one reserved id in its
 /// private expanded set; `RowsCache` then rebuilds with the current dictionary.
-/// Up to 0.2.11 that is `TimelinePanel::toggle`. 0.2.12 inlined it, so the
-/// fallback uses `TimelinePanel::open_all` with the pseudo-root path and
-/// explicitly closes the other reserved id / opens the selected one.
+/// The Hook only supports the latest BAE build, whose
+/// `TimelinePanel::toggle` is resolved directly.
 unsafe fn hook_timeline_ui(panel: *mut c_void, ui: *mut c_void, cx: *mut c_void) {
     let pointer = ORIG_TIMELINE_UI.load(Ordering::Acquire);
     if pointer.is_null() {
@@ -1557,30 +1544,6 @@ unsafe fn hook_timeline_ui(panel: *mut c_void, ui: *mut c_void, cx: *mut c_void)
                 let toggle: TimelineToggleFn = unsafe { std::mem::transmute(toggle_addr) };
                 unsafe { toggle(panel, id) };
                 bump_counter(120);
-            } else {
-                let open_all_addr = TIMELINE_OPEN_ALL.load(Ordering::Acquire);
-                if !open_all_addr.is_null() && !cx.is_null() {
-                    let stage = unsafe {
-                        *cx.cast::<u8>()
-                            .add(TIMELINE_PANEL_CONTEXT_STAGE_OFFSET)
-                            .cast::<*const c_void>()
-                    };
-                    if !stage.is_null() {
-                        let other = if id == TIMELINE_REFRESH_IDS[0] {
-                            TIMELINE_REFRESH_IDS[1]
-                        } else {
-                            TIMELINE_REFRESH_IDS[0]
-                        };
-                        let layer = PrimPath::root();
-                        let open_all: TimelineOpenAllFn =
-                            unsafe { std::mem::transmute(open_all_addr) };
-                        unsafe {
-                            open_all(panel, stage, &layer, other, false);
-                            open_all(panel, stage, &layer, id, true);
-                        }
-                        bump_counter(120);
-                    }
-                }
             }
         }
     }
@@ -1851,9 +1814,6 @@ pub extern "system" fn bae_label_hook_start() {
     let timeline_toggle_addr = resolution
         .timeline_toggle
         .map(|rva| (base + rva) as *mut c_void);
-    let timeline_open_all_addr = resolution
-        .timeline_open_all
-        .map(|rva| (base + rva) as *mut c_void);
     let init = unsafe { MH_Initialize() };
     let mut capabilities = 0u32;
     let mut errors = resolution.errors;
@@ -2057,11 +2017,9 @@ pub extern "system" fn bae_label_hook_start() {
             }
         }
         // Timeline labels are cached in the panel's RowsCache. Hook its
-        // per-frame entry; one callable helper (the standalone toggle, or
-        // 0.2.12's open_all fallback) must resolve before this optional
-        // refresh is enabled.
-        let timeline_helper_addr = timeline_toggle_addr.or(timeline_open_all_addr);
-        if let (Some(addr), Some(helper_addr)) = (timeline_ui_addr, timeline_helper_addr) {
+        // per-frame entry; the toggle helper must resolve before this
+        // optional refresh is enabled.
+        if let (Some(addr), Some(helper_addr)) = (timeline_ui_addr, timeline_toggle_addr) {
             let created = unsafe {
                 MH_CreateHook(
                     addr,
@@ -2075,11 +2033,7 @@ pub extern "system" fn bae_label_hook_start() {
                 -1
             };
             if created == 0 && enabled == 0 {
-                if timeline_toggle_addr.is_some() {
-                    TIMELINE_TOGGLE.store(helper_addr, Ordering::Release);
-                } else {
-                    TIMELINE_OPEN_ALL.store(helper_addr, Ordering::Release);
-                }
+                TIMELINE_TOGGLE.store(helper_addr, Ordering::Release);
                 TIMELINE_REFRESH_READY.store(true, Ordering::Release);
                 capabilities |= resolve::CAP_TIMELINE_REFRESH;
             } else {

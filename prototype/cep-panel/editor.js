@@ -79,7 +79,7 @@
   const Net = window.BaeGithubNet || null;
 
   const PRODUCT = "BAE插件汉化";
-  const VERSION = "0.0.20";
+const VERSION = "0.0.21";
   const DICT_ROW_HEIGHT = 54;
   const DICT_OVERSCAN = 4;
   const CAPTURE_ROW_HEIGHT = 64;
@@ -230,6 +230,12 @@
       controlIdentities: 0,
     },
     user: emptyUser(),
+    userLookup: { effects: null, categories: null, parameters: null, ambiguous: null },
+    tombstoneLookup: { effects: null, categories: null, parameters: null, ambiguous: null },
+    modelIndex: { names: new Map(), parameters: new Map(), ambiguous: new Map() },
+    searchIndex: { names: null, parameters: null, ambiguous: null },
+    filtered: { names: null, parameters: null, ambiguous: null },
+    pluginRevision: 0,
     model: { names: [], parameters: [], ambiguous: [] },
     selection: { names: null, parameters: null, ambiguous: null },
     checked: { names: new Set(), parameters: new Set(), ambiguous: new Set() },
@@ -252,6 +258,8 @@
     filter: { names: "all", parameters: "all", ambiguous: "all" },
     listInfo: { kind: null, items: [], total: 0 },
     savedJson: "",
+    userRevision: 0,
+    dirtyState: { revision: -1, dirty: false },
     userInvalid: false,
     migrationPending: false,
     notes: [],
@@ -299,11 +307,13 @@
     },
     captureVirtual: { frame: 0 },
     captureIndex: { revision: -1, tokens: new Set() },
+    captureDerived: { signature: "", all: [], names: [], parameters: [] },
     modelRevision: 0,
     api: null,
     apiSavedJson: "",
     themeInfo: null,
     searchTimer: null,
+    editSettleTimer: null,
     toastTimer: null,
     toastCloseTimer: null,
     toastDeadline: 0,
@@ -497,7 +507,10 @@
   // ------------------------------------------------------------ data loading
 
   function loadBuiltin() {
-    const raw = JSON.parse(fs.readFileSync(path.join(__dirname, "dictionary", "builtin.json"), "utf8"));
+    // The editor only needs the lookup layers. The Hook keeps the larger
+    // legacy-identity file for runtime fallback; parsing that unused table and
+    // the context-control table on every editor open wasted most startup time.
+    const raw = JSON.parse(fs.readFileSync(path.join(__dirname, "dictionary", "builtin-editor.json"), "utf8"));
     if (!raw || typeof raw !== "object") throw new Error("builtin.json 根节点不是对象");
     if (raw.schema_version !== 3) {
       throw new Error(`builtin.json 版本为 ${raw.schema_version}，词典编辑器需要 schema 3`);
@@ -552,18 +565,7 @@
         });
       }
     }
-    state.builtin.controlIdentities = 0;
-    try {
-      const controls = JSON.parse(
-        fs.readFileSync(path.join(__dirname, "dictionary", "builtin-controls.json"), "utf8")
-      );
-      if (controls && Array.isArray(controls.parameter_identities)) {
-        state.builtin.controlIdentities = controls.parameter_identities.length;
-      }
-    } catch (_) {
-      // The controls file carries legacy context identity records only; the
-      // editor itself can work with the public and ambiguous layers without it.
-    }
+    state.builtin.controlIdentities = Number(raw.control_identities) || 0;
   }
 
   function sanitizeEntries(doc, field, notes, label) {
@@ -788,6 +790,7 @@
     state.userInvalid = invalid;
     state.migrationPending = migration;
     state.user = normalizeUserDoc(source);
+    markUserChanged();
     state.notes = notes;
   }
 
@@ -883,10 +886,23 @@
     return state.user.deleted[INTERNAL[kind]];
   }
 
+  function tombstoneSet(kind) {
+    const array = deletedArray(kind);
+    let cached = state.tombstoneLookup[kind];
+    if (!cached || cached.array !== array) {
+      const keys = new Set();
+      for (const entry of array) keys.add(tombstoneKey(kind, entry));
+      cached = { array, keys };
+      state.tombstoneLookup[kind] = cached;
+    }
+    return cached.keys;
+  }
+
   function isTombstoned(kind, identity) {
     if (!state.user || !state.user.deleted) return false;
+    if (deletedArray(kind).length === 0) return false;
     const key = identityTombstoneKey(kind, identity);
-    return deletedArray(kind).some((entry) => tombstoneKey(kind, entry) === key);
+    return tombstoneSet(kind).has(key);
   }
 
   function addTombstone(kind, identity) {
@@ -900,6 +916,7 @@
     deletedArray(kind).push(entry);
     const normalized = normalizeDeleted(state.user.deleted);
     state.user.deleted = normalized;
+    markUserChanged();
     return true;
   }
 
@@ -908,7 +925,9 @@
     const before = deletedArray(kind).length;
     state.user.deleted[INTERNAL[kind]] = deletedArray(kind)
       .filter((entry) => tombstoneKey(kind, entry) !== key);
-    return state.user.deleted[INTERNAL[kind]].length !== before;
+    const changed = state.user.deleted[INTERNAL[kind]].length !== before;
+    if (changed) markUserChanged();
+    return changed;
   }
 
   function tombstoneCount() {
@@ -980,6 +999,18 @@
     return state.user[INTERNAL[kind]];
   }
 
+  function userLookupMap(kind) {
+    const array = userArrayFor(kind);
+    let cached = state.userLookup[kind];
+    if (!cached || cached.array !== array) {
+      const map = new Map();
+      for (const entry of array) map.set(tombstoneKey(kind, entry), entry);
+      cached = { array, map };
+      state.userLookup[kind] = cached;
+    }
+    return cached.map;
+  }
+
   function identityOf(kind, entry) {
     if (kind === "effects") return { match_name: entry.match_name, source: entry.source };
     if (kind === "categories") return { source: entry.source };
@@ -994,14 +1025,16 @@
   }
 
   function findUserEntry(kind, identity) {
-    return userArrayFor(kind).find((entry) => sameIdentity(kind, identityOf(kind, entry), identity)) || null;
+    return userLookupMap(kind).get(identityTombstoneKey(kind, identity)) || null;
   }
 
   function removeUserEntry(kind, identity) {
     const array = userArrayFor(kind);
     const before = array.length;
     state.user[INTERNAL[kind]] = array.filter((entry) => !sameIdentity(kind, identityOf(kind, entry), identity));
-    return state.user[INTERNAL[kind]].length !== before;
+    const changed = state.user[INTERNAL[kind]].length !== before;
+    if (changed) markUserChanged();
+    return changed;
   }
 
   /**
@@ -1025,7 +1058,12 @@
         entry.plugin = identity.plugin;
         entry.source = identity.source;
       }
-      userArrayFor(kind).push(entry);
+      const array = userArrayFor(kind);
+      array.push(entry);
+      const cached = state.userLookup[kind];
+      if (cached && cached.array === array) {
+        cached.map.set(identityTombstoneKey(kind, identity), entry);
+      }
     }
     if (target !== undefined) removeTombstone(kind, identity);
     const previous = entry[field];
@@ -1035,6 +1073,7 @@
     if (!entry.zh && !entry.en) {
       removeUserEntry(kind, identity);
     }
+    if (changed) markUserChanged();
     return changed;
   }
 
@@ -1159,9 +1198,14 @@
   }
 
   function rebuildModel() {
+    // Edits and undo can mutate a user array in place; rebuild lookup caches
+    // before reading them so every model pass is linear, never n-by-user.
+    state.userLookup = { effects: null, categories: null, parameters: null, ambiguous: null };
+    state.tombstoneLookup = { effects: null, categories: null, parameters: null, ambiguous: null };
     const names = [];
+    const userEffects = userLookupMap("effects");
     for (const [matchName, builtin] of state.builtin.effects) {
-      const userEffect = state.user.effects.find((entry) => entry.match_name === matchName);
+      const userEffect = userEffects.get(matchName);
       if (!userEffect && isTombstoned("effects", { match_name: matchName })) continue;
       const identity = { match_name: matchName, source: (userEffect && userEffect.source) || builtin.source };
       names.push(buildNameEntry("effect", effectNameKey(matchName), identity));
@@ -1171,8 +1215,9 @@
       const identity = { match_name: userEffect.match_name, source: userEffect.source || userEffect.match_name };
       names.push(buildNameEntry("effect", effectNameKey(userEffect.match_name), identity));
     }
+    const userCategories = userLookupMap("categories");
     for (const [source, builtin] of state.builtin.categories) {
-      const userCategory = state.user.categories.find((entry) => entry.source === source);
+      const userCategory = userCategories.get(source);
       if (!userCategory && isTombstoned("categories", { source })) continue;
       names.push(buildNameEntry("category", categoryNameKey(source), { source: builtin.source }));
     }
@@ -1182,8 +1227,9 @@
     }
 
     const parameters = [];
+    const userParameters = userLookupMap("parameters");
     for (const [source, builtin] of state.builtin.parameters) {
-      const user = state.user.parameters.find((entry) => entry.source === source);
+      const user = userParameters.get(source);
       if (!user && isTombstoned("parameters", { source })) continue;
       parameters.push({
         page: "parameters",
@@ -1255,6 +1301,14 @@
     }
 
     state.model = { names, parameters, ambiguous };
+    const modelIndex = { names: new Map(), parameters: new Map(), ambiguous: new Map() };
+    for (const page of DICT_PAGES) {
+      const index = modelIndex[page];
+      for (const entry of state.model[page]) index.set(entry.key, entry);
+    }
+    state.modelIndex = modelIndex;
+    state.searchIndex = { names: null, parameters: null, ambiguous: null };
+    state.filtered = { names: null, parameters: null, ambiguous: null };
     pruneDictionaryChecked();
     state.modelRevision += 1;
   }
@@ -1265,7 +1319,8 @@
 
   function findModelEntry(page, key) {
     if (!key) return null;
-    return modelFor(page).find((entry) => entry.key === key) || null;
+    const index = state.modelIndex[page];
+    return (index && index.get(key)) || null;
   }
 
   function selectedEntry() {
@@ -1293,8 +1348,15 @@
     return normalizeUserDoc(state.user);
   }
 
-  function updateDirtyUi() {
-    const dirty = userDirty();
+  // Every real user-document change bumps this counter. Navigation can then
+  // reuse the last exact dirty comparison instead of serializing a 100k-entry
+  // dictionary on every page render.
+  function markUserChanged() {
+    state.userRevision += 1;
+  }
+
+  function updateDirtyUi(optimistic) {
+    const dirty = optimistic === true ? true : userDirty();
     const pendingText = textDirty();
     const apiDirty = apiFormDirty();
     if (ui.saveAllBtn) {
@@ -1347,7 +1409,12 @@
     if (ui.navNamesCount) ui.navNamesCount.textContent = formatNumber(state.model.names.length);
     if (ui.navParamsCount) ui.navParamsCount.textContent = formatNumber(state.model.parameters.length);
     if (ui.navAmbigCount) ui.navAmbigCount.textContent = formatNumber(state.model.ambiguous.length);
-    if (ui.navCaptureCount) ui.navCaptureCount.textContent = formatNumber(unresolvedCaptureItems().length);
+    if (ui.navCaptureCount) {
+      const count = state.inventory.loaded || state.capture.items.length
+        ? captureUnresolvedByTab().all.length
+        : 0;
+      ui.navCaptureCount.textContent = formatNumber(count);
+    }
     if (ui.navApiState) {
       const id = state.api ? state.api.provider : "none";
       ui.navApiState.textContent = providerShortName(id) + (apiFormDirty() ? " *" : "");
@@ -1435,6 +1502,11 @@
     state.pluginsError = errorMessage || "";
     state.pluginsLoaded = true;
     state.pluginsLoading = false;
+    state.pluginRevision += 1;
+    state.searchIndex.names = null;
+    state.searchIndex.ambiguous = null;
+    state.filtered.names = null;
+    state.filtered.ambiguous = null;
 
     // The editor is usable while the native helper reads the large AEX cache.
     // Refresh only views that can show plug-in metadata, preserving scroll.
@@ -1754,26 +1826,61 @@
     return 5;
   }
 
+  function ensureSearchIndex(page, lower) {
+    const revision = `${state.modelRevision}|${state.pluginRevision}`;
+    let cached = state.searchIndex[page];
+    if (!cached || cached.revision !== revision) {
+      cached = { revision, raw: null, lower: null };
+      state.searchIndex[page] = cached;
+    }
+    const key = lower ? "lower" : "raw";
+    if (!cached[key]) {
+      const entries = modelFor(page);
+      const texts = new Array(entries.length);
+      for (let index = 0; index < entries.length; index += 1) {
+        const text = searchHaystack(page, entries[index]);
+        texts[index] = lower ? text.toLowerCase() : text;
+      }
+      cached[key] = texts;
+    }
+    return cached[key];
+  }
+
   function getFilteredEntries(page) {
     const needle = state.query.trim().toLowerCase();
     const tokens = needle.split(/\s+/).filter(Boolean);
-    const indexed = [];
-    for (const [index, entry] of modelFor(page).entries()) {
-      if (!matchesFilter(page, entry)) continue;
-      if (tokens.length) {
-        const haystack = searchHaystack(page, entry);
-        if (!Core.searchTextMatches(haystack, tokens)) continue;
+    const filter = state.filter[page];
+    const entries = modelFor(page);
+    // The overwhelmingly common table state needs no copy or scan at all.
+    if (!tokens.length && filter === "all") {
+      state.filtered[page] = null;
+      return entries;
+    }
+    const revision = `${state.modelRevision}|${state.pluginRevision}|${filter}|${needle}`;
+    const cached = state.filtered[page];
+    if (cached && cached.revision === revision) return cached.items;
+
+    let result;
+    if (!tokens.length) {
+      result = entries.filter((entry) => matchesFilter(page, entry));
+    } else {
+      const lowerOnly = tokens.every((token) => /[^\x00-\x7f]/.test(token) || token.length > 3);
+      const haystacks = ensureSearchIndex(page, lowerOnly);
+      const indexed = [];
+      for (let index = 0; index < entries.length; index += 1) {
+        const entry = entries[index];
+        if (!matchesFilter(page, entry)) continue;
+        const matched = lowerOnly
+          ? tokens.every((token) => haystacks[index].includes(token))
+          : Core.searchTextMatches(haystacks[index], tokens);
+        if (!matched) continue;
+        indexed.push({ entry, index, rank: searchRank(page, entry, tokens[0]) });
       }
-      indexed.push({
-        entry,
-        index,
-        rank: tokens.length ? searchRank(page, entry, tokens[0]) : 0,
-      });
-    }
-    if (tokens.length) {
       indexed.sort((a, b) => a.rank - b.rank || a.index - b.index);
+      result = indexed.map((item) => item.entry);
     }
-    return indexed.map((item) => item.entry);
+    state.filtered[page] = { revision, items: result };
+    return result;
   }
 
   function filterLabel(page) {
@@ -2065,9 +2172,10 @@
 
   function pruneDictionaryChecked() {
     for (const page of DICT_PAGES) {
-      const keys = new Set((state.model[page] || []).map((entry) => entry.key));
+      if (!state.checked[page].size) continue;
+      const index = state.modelIndex[page];
       for (const key of state.checked[page]) {
-        if (!keys.has(key)) state.checked[page].delete(key);
+        if (!index.has(key)) state.checked[page].delete(key);
       }
     }
   }
@@ -2231,6 +2339,28 @@
     syncEditStatus(entry);
   }
 
+  // Editing one visible entry should not rebuild a 100k-row model. Patch the
+  // affected model entry in place and fall back to a full rebuild only when a
+  // user-added entry disappears and the row set actually changes.
+  function patchModelEntryAfterEdit(page, identity, kind) {
+    const key = keyFromIdentity(page, identity);
+    const entry = findModelEntry(page, key);
+    if (!entry) return false;
+    const user = findUserEntry(kind, identity);
+    if (!entry.builtin && !user) return false;
+    const values = effectiveValues(kind, identity);
+    entry.zh = user && user.zh !== undefined ? user.zh : values.zh;
+    entry.en = user && user.en !== undefined ? user.en : values.en;
+    entry.hasOverride = Boolean(user);
+    if (page === "ambiguous") {
+      entry.publicZh = (publicEntryFor(entry.source) || {}).zh || "";
+    }
+    state.modelRevision += 1;
+    state.searchIndex[page] = null;
+    state.filtered[page] = null;
+    return true;
+  }
+
   function handleEditInput(field) {
     const page = state.page;
     if (!DICT_PAGES.includes(page)) return;
@@ -2238,13 +2368,23 @@
     if (!entry) return;
     const value = field === "zh" ? ui.editZh.value : ui.editEn.value;
     const kind = internalKindFor(page, entry.identity);
-    setUserFieldRaw(kind, entry.identity, field, value);
-    rebuildModel();
-    updateDirtyUi();
+    const changed = setUserFieldRaw(kind, entry.identity, field, value);
+    if (!changed) return;
+    if (!patchModelEntryAfterEdit(page, entry.identity, kind)) {
+      rebuildModel();
+    }
+    // The draft is already in the user document; defer only the exact dirty
+    // comparison until typing pauses. Save, close and navigation still compare
+    // exactly on demand, so a stale "clean" state can never be saved or closed.
+    updateDirtyUi(true);
     updateNavCounts();
-    const updated = selectedEntry();
-    syncEditStatus(updated);
+    syncEditStatus(selectedEntry());
     refreshSelectedRow();
+    clearTimeout(state.editSettleTimer);
+    state.editSettleTimer = setTimeout(() => {
+      state.editSettleTimer = null;
+      updateDirtyUi();
+    }, 180);
   }
 
   function handleEditBlur() {
@@ -2905,6 +3045,7 @@
     state.user.categories = state.user.categories.filter((entry) => entry.zh || entry.en);
     state.user.parameters = state.user.parameters.filter((entry) => entry.zh || entry.en);
     state.user = normalizeUserDoc(state.user);
+    if (targets.length) markUserChanged();
   }
 
   async function downloadOnlineDictionary(kind) {
@@ -4094,6 +4235,7 @@
         const existing = findUserEntry(action.kind, action.identity);
         if (!existing) {
           userArrayFor(action.kind).push(JSON.parse(JSON.stringify(action.removedUserEntry)));
+          markUserChanged();
         }
       }
     }
@@ -4362,17 +4504,39 @@
     return false;
   }
 
+  function captureUnresolvedByTab() {
+    const signature = `${state.inventory.revision}|${state.capture.fileRevision}|${state.capture.excludedRevision}|${state.modelRevision}`;
+    const cached = state.captureDerived;
+    if (cached.signature === signature) return cached;
+    const tokens = captureTranslatedTokenIndex();
+    const all = [];
+    const names = [];
+    const parameters = [];
+    for (const item of captureMergedItems()) {
+      if (nonempty(item.source) && tokens.has(item.source)) continue;
+      if (item.kind === "name" && item.type !== "group" &&
+          ((nonempty(item.plugin) && tokens.has(item.plugin)) ||
+           (nonempty(item.effectName) && tokens.has(item.effectName)))) {
+        continue;
+      }
+      all.push(item);
+      if (item.kind === "name") names.push(item);
+      else parameters.push(item);
+    }
+    state.captureDerived = { signature, all, names, parameters };
+    return state.captureDerived;
+  }
+
   function unresolvedCaptureItems(tab) {
-    const items = tab ? captureItemsForTab(tab) : captureMergedItems();
-    return items.filter((item) => !isCaptureResolved(item));
+    const items = captureUnresolvedByTab();
+    return tab ? items[tab] : items.all;
   }
 
   function captureVisibleItems() {
     const needle = state.capture.query.trim().toLowerCase();
     const tokens = needle.split(/\s+/).filter(Boolean);
-    const all = captureItemsForTab(state.capture.tab);
+    const all = unresolvedCaptureItems(state.capture.tab);
     return all.filter((item) => {
-      if (isCaptureResolved(item)) return false;
       const plugin = pluginInfo(item.plugin);
       const haystack = [
         item.type === "group" ? "分组" : CAPTURE_KIND_LABELS[item.kind],
@@ -4452,6 +4616,7 @@
   }
 
   function pruneCaptureChecked() {
+    if (!state.capture.checked.size) return;
     const valid = new Set(captureMergedItems().map((item) => item.key));
     for (const key of state.capture.checked) {
       if (!valid.has(key)) state.capture.checked.delete(key);
@@ -4508,8 +4673,9 @@
   }
 
   function updateCaptureTabCounts() {
-    const names = unresolvedCaptureItems("names").length;
-    const parameters = unresolvedCaptureItems("parameters").length;
+    const derived = captureUnresolvedByTab();
+    const names = derived.names.length;
+    const parameters = derived.parameters.length;
     if (ui.captureTabNamesCount) ui.captureTabNamesCount.textContent = formatNumber(names);
     if (ui.captureTabParamsCount) ui.captureTabParamsCount.textContent = formatNumber(parameters);
     const namesActive = state.capture.tab === "names";
@@ -4760,8 +4926,10 @@
 
   function refreshCapture(options) {
     if (!state.captureMarker) return;
+    const previousActive = state.capture.active;
     state.capture.active = markerActive();
     let readError = "";
+    let fileChanged = false;
     try {
       const nextItems = readCaptureItems();
       const fingerprint = nextItems.map((item) => [
@@ -4772,18 +4940,27 @@
         state.capture.fileFingerprint = fingerprint;
         state.capture.fileRevision += 1;
         state.capture.merged.signature = "";
+        fileChanged = true;
       }
     } catch (error) {
       readError = `读取捕获文件失败：${error.message}`;
     }
+    const activeChanged = previousActive !== state.capture.active;
+    const errorChanged = state.capture.lastReadError !== readError;
     state.capture.lastReadError = readError;
-    pruneCaptureChecked();
-    updateNavCounts();
-    updateCaptureTabCounts();
-    if (state.page === "capture" && options && options.render) {
-      renderCaptureStatus();
-      renderCaptureList(false);
-    } else {
+    if (fileChanged) pruneCaptureChecked();
+    if (fileChanged || errorChanged) updateNavCounts();
+    if (state.page === "capture") {
+      updateCaptureTabCounts();
+      if (options && options.render) {
+        renderCaptureStatus();
+        renderCaptureList(false);
+      } else {
+        updateCaptureSelectionBar();
+      }
+    } else if (activeChanged) {
+      // Keep the hidden capture controls coherent without forcing their full
+      // DOM update on pages the user is actually viewing.
       updateCaptureSelectionBar();
     }
   }
@@ -5593,12 +5770,21 @@
         setInlineStatus(ui.importStatus, "已取消替换导入。", "warning");
         return;
       }
+      let cleared = false;
       if (data.hasNames) {
+        if (state.user.effects.length || state.user.categories.length) cleared = true;
         state.user.effects = [];
         state.user.categories = [];
       }
-      if (data.hasParameters) state.user.parameters = [];
-      if (data.hasAmbiguous) state.user.ambiguous_parameters = [];
+      if (data.hasParameters) {
+        if (state.user.parameters.length) cleared = true;
+        state.user.parameters = [];
+      }
+      if (data.hasAmbiguous) {
+        if (state.user.ambiguous_parameters.length) cleared = true;
+        state.user.ambiguous_parameters = [];
+      }
+      if (cleared) markUserChanged();
     }
     const before = JSON.stringify(normalizeCurrentUser());
     const problems = [];
@@ -5677,7 +5863,13 @@
   // ------------------------------------------------------------------- save
 
   function userDirty() {
-    return JSON.stringify(normalizeCurrentUser()) !== state.savedJson;
+    const cached = state.dirtyState;
+    if (cached.revision === state.userRevision) return cached.dirty;
+    // First check after an edit still compares exactly, so reverting a value
+    // back to the built-in translation correctly clears the dirty marker.
+    const dirty = JSON.stringify(normalizeCurrentUser()) !== state.savedJson;
+    state.dirtyState = { revision: state.userRevision, dirty };
+    return dirty;
   }
 
   function textDirty() {
@@ -5766,6 +5958,7 @@
     state.userInvalid = false;
     state.migrationPending = false;
     state.savedJson = serialized;
+    state.dirtyState = { revision: state.userRevision, dirty: false };
     state.notes = [];
     hideBanner();
     rebuildModel();
@@ -6877,6 +7070,7 @@
     loadUpdateCache();
     rebuildModel();
     state.savedJson = JSON.stringify(normalizeCurrentUser());
+    state.dirtyState = { revision: state.userRevision, dirty: false };
     ui.aboutVersion.textContent = VERSION;
     ui.aboutDataPath.textContent = `用户词典：${state.userPath}`;
     ui.sidePath.textContent = state.dataDir;

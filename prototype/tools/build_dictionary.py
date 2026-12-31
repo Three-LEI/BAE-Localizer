@@ -30,6 +30,7 @@ DEFAULT_CACHE = (
     / "aex-plugins.json"
 )
 DEFAULT_REFERENCE = pathlib.Path(__file__).resolve().parents[1] / "dictionary-sources"
+
 DEFAULT_OUTPUT = pathlib.Path(__file__).resolve().parents[1] / "cep-panel" / "dictionary" / "builtin.json"
 CONTROLS_OUTPUT = DEFAULT_OUTPUT.with_name("builtin-controls.json")
 DEFAULT_CATALOG = (
@@ -593,6 +594,17 @@ def main() -> int:
         "ambiguous_parameters": ambiguous_parameters,
         "parameter_identities": legacy_identities,
     }
+    # The editor uses only the lookup layers. Keep legacy identities in the
+    # full file for the Hook, but do not make every editor open parse 4.5 MB of
+    # runtime-only fallback data that the UI never reads.
+    editor_document = {
+        "schema_version": 3,
+        "effects": document["effects"],
+        "categories": document["categories"],
+        "parameters": document["parameters"],
+        "ambiguous_parameters": document["ambiguous_parameters"],
+        "control_identities": len(controls.get("parameter_identities", [])),
+    }
     print(
         "public parameters:",
         len(public_parameters),
@@ -614,6 +626,10 @@ def main() -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(text, encoding="utf-8")
     print(f"wrote {args.output} ({args.output.stat().st_size} bytes)")
+    editor_output = args.output.with_name("builtin-editor.json")
+    editor_text = json.dumps(editor_document, ensure_ascii=False, separators=(",", ":")) + "\n"
+    editor_output.write_text(editor_text, encoding="utf-8")
+    print(f"wrote {editor_output} ({editor_output.stat().st_size} bytes)")
     if args.pretty:
         control_text = json.dumps(controls, ensure_ascii=False, indent=2) + "\n"
     else:
